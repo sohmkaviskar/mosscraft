@@ -2,8 +2,63 @@
   "name": "fablecraft",
   "version": "1.0.0",
   "description": "A from-scratch voxel sandbox for the web. No external assets - every texture, sound and font is generated in code.",
+  "author": "MossCraft",
   "type": "module",
+  "main": "desktop/main.cjs",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "build:web": "node tools/build-web.mjs",
+    "icon": "node tools/make-icon.mjs",
+    "smoke": "node tools/smoke.mjs",
+    "desktop": "node tools/build-web.mjs && electron .",
+    "dist:win": "node tools/build-web.mjs && electron-builder --win",
+    "test": "node --test test/*.test.mjs"
+  },
+  "build": {
+    "appId": "com.fablecraft.app",
+    "productName": "MossCraft",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "desktop/**",
+      "dist/web/**",
+      "build/icon.png",
+      "package.json"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createStartMenuShortcut": true,
+      "createDesktopShortcut": true,
+      "artifactName": "FableCraft-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "FableCraft-${version}-portable.${ext}"
+    },
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.games",
+      "identity": null
+    },
+    "linux": {
+      "target": "AppImage",
+      "category": "Game",
+      "icon": "build/icon.png"
+    }
+  },
+  "devDependencies": {
+    "electron": "45.0.0",
+    "electron-builder": "26.15.3",
+    "esbuild": "0.25.10"
   }
 }

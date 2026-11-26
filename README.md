@@ -1,6 +1,6 @@
-# FableCraft
+# MossCraft
 
-A from-scratch Minecraft-style voxel sandbox that runs entirely in the browser.
+A from-scratch open-world voxel sandbox that runs entirely in the browser.
 No external assets and no libraries: every texture, model skin, sound effect, the music
 and even the pixel font are generated in code at startup.
 
@@ -16,7 +16,7 @@ and web workers, so it must be served over http(s) rather than opened from `file
 For a version that is one self-contained HTML file (it opens straight from disk):
 
 ```bash
-node tools/build-single.mjs   # writes dist/fablecraft.html
+node tools/build-single.mjs   # writes dist/mosscraft.html
 ```
 
 ## Controls
@@ -38,7 +38,7 @@ node tools/build-single.mjs   # writes dist/fablecraft.html
 | `F` | Fullscreen |
 | `Esc` | Pause menu |
 
-Inventory screens work like Minecraft's: drag a held stack across slots to split it evenly
+Inventory screens support intuitive stack management: drag a held stack across slots to split it evenly
 (right-drag places one per slot), double-click to gather matching items, shift-click to move
 stacks (hold shift and drag to move several), `1`-`9` to swap with the hotbar, `Q` to throw the
 hovered item out, and click outside the window to drop what you are holding.
@@ -49,7 +49,7 @@ hovered item out, and click outside the window to drop what you are holding.
   biomes, deserts, savanna, swamps and mountains, with caves, lava, ores and biome-tinted
   grass, foliage and water.
 - Survival and Creative modes: health, hunger, air, fall damage, XP, armor, tools with
-  durability and Minecraft's mining speeds; saving and loading of multiple worlds (IndexedDB).
+  durability and material-based mining speeds; saving and loading of multiple worlds (IndexedDB).
 - Tick-accurate movement physics (20 TPS with interpolation): walking, sprinting, sneaking
   with edge protection, jumping, swimming, ladders, step-up, flying, view bobbing.
 - Sky and block lighting with smooth lighting and ambient occlusion, day/night cycle, sun,
@@ -60,7 +60,7 @@ hovered item out, and click outside the window to drop what you are holding.
   furnaces and crafting tables; 100+ items; shaped and shapeless crafting, smelting.
 - Mobs with AI and procedurally generated sounds: pigs, cows, sheep (shearable), chickens,
   zombies, skeletons (with arrows), creepers and spiders. Bows, buckets, bone meal, farming.
-- Minecraft-style GUI: title screen with live panorama, world list, options, inventory,
+- Voxel sandbox GUI: title screen with live panorama, world list, options, inventory,
   crafting, furnace, chest and creative screens, chat with commands, debug overlay.
 
 ## Layout

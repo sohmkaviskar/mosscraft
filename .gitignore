@@ -1,4 +1,10 @@
 dist/
 output/
+release/
 node_modules/
+rust-app/target/
+rust-engine/target/
+*.exe
+*.pdb
 .DS_Store
+.golden/

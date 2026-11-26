@@ -24,7 +24,7 @@ const html = readFileSync(join(root, 'index.html'), 'utf8');
 const body = html.slice(html.indexOf('<body>') + 6, html.indexOf('<script')).trim();
 const workerLiteral = JSON.stringify(worker).replace(/</g, '\\u003c');
 
-const page = `<title>FableCraft</title>
+const page = `<title>MossCraft</title>
 <style>
 ${css}</style>
 ${body}
@@ -39,7 +39,7 @@ if (i >= 0) {
   writeFileSync(args[i + 1], page);
   console.log(`page fragment: ${args[i + 1]} (${(page.length / 1024).toFixed(0)} KB)`);
 } else {
-  const out = join(root, 'dist', 'fablecraft.html');
+  const out = join(root, 'dist', 'mosscraft.html');
   mkdirSync(dirname(out), { recursive: true });
   const doc = `<!doctype html>
 <html lang="en">
