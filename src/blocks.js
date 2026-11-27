@@ -1,5 +1,6 @@
 // Block registry: ids, physical/render properties, shapes and collision boxes.
 // Shared by the main thread and the workers, so it must stay dependency-free.
+import { registerMcBlocks } from './blocks_mc.js';
 
 export const CH = 16; // chunk width
 export const WH = 128; // world height
@@ -28,20 +29,22 @@ export const ANIM_FRAMES = 16;
 export const SH = {
   CUBE: 0, CROSS: 1, TORCH: 2, SLAB: 3, STAIRS: 4, FLUID: 5, CACTUS: 6, FARMLAND: 7,
   DOOR: 8, LADDER: 9, SNOW: 10, CROP: 11, FENCE: 12, CHEST: 13, BED: 14, FIRE: 15,
+  LANTERN: 16, WALL: 17, PANE: 18, CARPET: 19, TRAPDOOR: 20, PRESSURE_PLATE: 21, BUTTON: 22, CHAIN: 23, BOX: 24,
 };
 
-export const blocks = new Array(256).fill(null);
+export const BLOCK_CAP = 2048;
+export const blocks = new Array(BLOCK_CAP).fill(null);
 export const B = {};
-export const OPAQUE = new Uint8Array(256); // full cube that hides neighbours
-export const LOPAC = new Uint8Array(256); // light opacity 0..15
-export const LEMIT = new Uint8Array(256); // light emission 0..15
-export const SHAPE = new Uint8Array(256);
-export const SOLID = new Uint8Array(256); // has collision
-export const TRANSL = new Uint8Array(256); // drawn in translucent pass
-export const FLUID = new Uint8Array(256); // 1 water, 2 lava
-export const REPLACEABLE = new Uint8Array(256);
-export const TICKS = new Uint8Array(256); // receives random ticks
-export const LTERM = new Uint8Array(256); // receives light but does not pass it on (slabs, stairs)
+export const OPAQUE = new Uint8Array(BLOCK_CAP); // full cube that hides neighbours
+export const LOPAC = new Uint8Array(BLOCK_CAP); // light opacity 0..15
+export const LEMIT = new Uint8Array(BLOCK_CAP); // light emission 0..15
+export const SHAPE = new Uint8Array(BLOCK_CAP);
+export const SOLID = new Uint8Array(BLOCK_CAP); // has collision
+export const TRANSL = new Uint8Array(BLOCK_CAP); // drawn in translucent pass
+export const FLUID = new Uint8Array(BLOCK_CAP); // 1 water, 2 lava
+export const REPLACEABLE = new Uint8Array(BLOCK_CAP);
+export const TICKS = new Uint8Array(BLOCK_CAP); // receives random ticks
+export const LTERM = new Uint8Array(BLOCK_CAP); // receives light but does not pass it on (slabs, stairs)
 
 // face order: 0:+X 1:-X 2:+Y 3:-Y 4:+Z 5:-Z
 // facing (meta & 3): 0:+Z(south) 1:-X(west) 2:-Z(north) 3:+X(east)
@@ -49,16 +52,17 @@ export const FACING_DX = [0, -1, 0, 1];
 export const FACING_DZ = [1, 0, -1, 0];
 export const FACING_TO_FACE = [4, 1, 5, 0];
 
-function def(id, key, name, o = {}) {
+export function def(id, key, name, o = {}) {
   const shape = o.shape ?? SH.CUBE;
   const t = o.tex ?? key;
   const faces = new Uint16Array(6);
   if (typeof t === 'string') faces.fill(texId(t));
   else {
-    const side = texId(t.side ?? t.all);
+    const fallback = t.all ?? t.side ?? t.top ?? t.bottom ?? key;
+    const side = texId(t.side ?? fallback);
     faces[0] = faces[1] = faces[4] = faces[5] = side;
-    faces[2] = texId(t.top ?? t.all ?? t.side);
-    faces[3] = texId(t.bottom ?? t.top ?? t.all ?? t.side);
+    faces[2] = texId(t.top ?? fallback);
+    faces[3] = texId(t.bottom ?? t.top ?? fallback);
   }
   const nonSolidShape = shape === SH.CROSS || shape === SH.TORCH || shape === SH.FLUID || shape === SH.CROP || shape === SH.FIRE || shape === SH.SNOW;
   const opaque = shape === SH.CUBE && !o.cutout && !o.transl;
@@ -94,9 +98,11 @@ function def(id, key, name, o = {}) {
     selBox: o.sel ?? null,
     cullSame: !!o.cullSame,
     term: !!o.term,
+    ctm: o.ctm ?? -1,
   };
   if (typeof t === 'object') for (const k in t) d.tex[k] = texId(t[k]);
   blocks[id] = d;
+  d.isMod = !!o.isMod;
   B[key.toUpperCase()] = id;
   OPAQUE[id] = opaque ? 1 : 0;
   LOPAC[id] = d.opac;
@@ -136,7 +142,9 @@ def(13, 'iron_ore', 'Iron Ore', { h: 3, t: PICK, lv: 1, need: 1 });
 def(14, 'coal_ore', 'Coal Ore', { h: 3, t: PICK, need: 1 });
 def(15, 'log', 'Oak Log', { tex: { top: 'log_oak_top', side: 'log_oak' }, h: 2, t: AXE, snd: 'wood', flam: 1 });
 def(16, 'leaves', 'Oak Leaves', { tex: 'leaves_oak', cutout: 1, opac: 1, h: 0.2, t: 'shears', snd: 'grass', tint: 2, flam: 1, ticks: 1 });
-def(17, 'glass', 'Glass', { cutout: 1, h: 0.3, snd: 'glass', cullSame: 1 });
+const glassCtm = texId('glass_ctm_0');
+for (let i = 1; i < 16; i++) texId('glass_ctm_' + i);
+def(17, 'glass', 'Glass', { cutout: 1, h: 0.3, snd: 'glass', cullSame: 1, ctm: glassCtm });
 def(18, 'lapis_ore', 'Lapis Lazuli Ore', { h: 3, t: PICK, lv: 1, need: 1 });
 def(19, 'sandstone', 'Sandstone', { tex: { top: 'sandstone_top', bottom: 'sandstone_bottom', side: 'sandstone_side' }, h: 0.8, t: PICK, need: 1 });
 def(20, 'tall_grass', 'Grass', plant('tall_grass', { tint: 1, repl: 1, sel: [0.1, 0, 0.1, 0.9, 0.8, 0.9] }));
@@ -224,6 +232,125 @@ export const WOOL_COLORS = [
 ];
 WOOL_COLORS.forEach(([k, n], i) => def(96 + i, k + '_wool', n + ' Wool', { tex: 'wool_' + i, h: 0.8, t: 'shears', snd: 'cloth', flam: 1 }));
 B.WOOL = 96;
+def(112, 'lever', 'Lever', { shape: SH.CROSS, cutout: 1, h: 0.5, snd: 'wood', solid: false, sel: [0.3, 0, 0.3, 0.7, 0.6, 0.7] });
+def(113, 'stone_button', 'Stone Button', { shape: SH.SNOW, h: 0.5, snd: 'stone', solid: false });
+def(114, 'pressure_plate', 'Pressure Plate', { shape: SH.SNOW, h: 0.5, snd: 'wood', solid: false });
+def(115, 'redstone_wire', 'Redstone Wire', { shape: SH.SNOW, tex: 'redstone_wire', h: 0, snd: 'stone', solid: false, noItem: 1 });
+def(116, 'redstone_lamp', 'Redstone Lamp', { h: 0.3, snd: 'glass' });
+def(117, 'redstone_lamp_on', 'Redstone Lamp (On)', { h: 0.3, emit: 15, snd: 'glass', noItem: 1 });
+def(118, 'piston', 'Piston', { tex: { top: 'piston_top', bottom: 'cobblestone', side: 'piston_side' }, h: 1.5, t: PICK, need: 1, snd: 'stone' });
+def(119, 'sticky_piston', 'Sticky Piston', { tex: { top: 'piston_top_sticky', bottom: 'cobblestone', side: 'piston_side' }, h: 1.5, t: PICK, need: 1, snd: 'stone' });
+def(120, 'repeater', 'Redstone Repeater', { shape: SH.SNOW, tex: 'repeater', h: 0.2, snd: 'stone', solid: false });
+def(121, 'piston_head', 'Piston Head', { tex: { top: 'piston_top', bottom: 'planks_oak', side: 'piston_side' }, h: 1.5, t: PICK, need: 1, noItem: 1, snd: 'stone' });
+def(122, 'amethyst_block', 'Amethyst Block', { h: 1.5, t: PICK, need: 1, snd: 'glass' });
+def(123, 'deepslate', 'Deepslate', { h: 3, t: PICK, need: 1, resist: 30, snd: 'stone' });
+def(124, 'copper_block', 'Block of Copper', { h: 3, t: PICK, lv: 1, need: 1, resist: 30 });
+def(125, 'basalt', 'Basalt', { tex: { top: 'basalt_top', bottom: 'basalt_top', side: 'basalt_side' }, h: 1.25, t: PICK, need: 1 });
+def(126, 'cherry_planks', 'Cherry Planks', { h: 2, t: AXE, snd: 'wood', flam: 1 });
+def(127, 'bamboo_planks', 'Bamboo Planks', { h: 2, t: AXE, snd: 'wood', flam: 1 });
+def(128, 'barrel', 'Barrel', { tex: { top: 'barrel_top', bottom: 'barrel_bottom', side: 'barrel_side' }, h: 2.5, t: AXE, snd: 'wood', flam: 1 });
+def(129, 'lantern', 'Lantern', { shape: SH.LANTERN, cutout: 1, h: 3.5, emit: 15, solid: false, snd: 'stone', flat: 'item_lantern' });
+def(130, 'prismarine', 'Prismarine', { h: 1.5, t: PICK, need: 1, resist: 30 });
+def(131, 'campfire', 'Campfire', { shape: SH.SNOW, tex: 'campfire_log_lit', h: 2, t: AXE, emit: 15, snd: 'wood', solid: false });
+// Wood sets (Acacia, Dark Oak, Jungle, Mangrove, Cherry, Crimson, Warped, Bamboo)
+def(132, 'acacia_log', 'Acacia Log', { tex: { top: 'acacia_log_top', bottom: 'acacia_log_top', side: 'acacia_log' }, h: 2, t: AXE, snd: 'wood', flam: 1 });
+def(133, 'acacia_planks', 'Acacia Planks', { h: 2, t: AXE, snd: 'wood', flam: 1 });
+def(134, 'acacia_leaves', 'Acacia Leaves', { h: 0.2, t: 'shears', snd: 'grass', cutout: 1, opac: 1, tint: 2, flam: 1 });
+def(135, 'dark_oak_log', 'Dark Oak Log', { tex: { top: 'dark_oak_log_top', bottom: 'dark_oak_log_top', side: 'dark_oak_log' }, h: 2, t: AXE, snd: 'wood', flam: 1 });
+def(136, 'dark_oak_planks', 'Dark Oak Planks', { h: 2, t: AXE, snd: 'wood', flam: 1 });
+def(137, 'dark_oak_leaves', 'Dark Oak Leaves', { h: 0.2, t: 'shears', snd: 'grass', cutout: 1, opac: 1, tint: 2, flam: 1 });
+def(138, 'jungle_log', 'Jungle Log', { tex: { top: 'jungle_log_top', bottom: 'jungle_log_top', side: 'jungle_log' }, h: 2, t: AXE, snd: 'wood', flam: 1 });
+def(139, 'jungle_planks', 'Jungle Planks', { h: 2, t: AXE, snd: 'wood', flam: 1 });
+def(140, 'jungle_leaves', 'Jungle Leaves', { h: 0.2, t: 'shears', snd: 'grass', cutout: 1, opac: 1, tint: 2, flam: 1 });
+def(141, 'mangrove_log', 'Mangrove Log', { tex: { top: 'mangrove_log_top', bottom: 'mangrove_log_top', side: 'mangrove_log' }, h: 2, t: AXE, snd: 'wood', flam: 1 });
+def(142, 'mangrove_planks', 'Mangrove Planks', { h: 2, t: AXE, snd: 'wood', flam: 1 });
+def(143, 'mangrove_leaves', 'Mangrove Leaves', { h: 0.2, t: 'shears', snd: 'grass', cutout: 1, opac: 1, tint: 2, flam: 1 });
+def(144, 'cherry_log', 'Cherry Log', { tex: { top: 'cherry_log_top', bottom: 'cherry_log_top', side: 'cherry_log' }, h: 2, t: AXE, snd: 'wood', flam: 1 });
+def(145, 'cherry_leaves', 'Cherry Leaves', { h: 0.2, t: 'shears', snd: 'grass', cutout: 1, opac: 1, flam: 1 });
+def(146, 'crimson_stem', 'Crimson Stem', { tex: { top: 'crimson_stem_top', bottom: 'crimson_stem_top', side: 'crimson_stem' }, h: 2, t: AXE, snd: 'wood' });
+def(147, 'crimson_planks', 'Crimson Planks', { h: 2, t: AXE, snd: 'wood' });
+def(148, 'nether_wart_block', 'Nether Wart Block', { h: 1, t: 'hoe', snd: 'grass' });
+def(149, 'warped_stem', 'Warped Stem', { tex: { top: 'warped_stem_top', bottom: 'warped_stem_top', side: 'warped_stem' }, h: 2, t: AXE, snd: 'wood' });
+def(150, 'warped_planks', 'Warped Planks', { h: 2, t: AXE, snd: 'wood' });
+def(151, 'warped_wart_block', 'Warped Wart Block', { h: 1, t: 'hoe', snd: 'grass' });
+def(152, 'bamboo_block', 'Block of Bamboo', { tex: { top: 'bamboo_block_top', bottom: 'bamboo_block_top', side: 'bamboo_block' }, h: 2, t: AXE, snd: 'wood', flam: 1 });
+def(153, 'bamboo_mosaic', 'Bamboo Mosaic', { h: 2, t: AXE, snd: 'wood', flam: 1 });
+// Nether & End
+def(154, 'netherrack', 'Netherrack', { h: 0.4, t: PICK, need: 1 });
+def(155, 'soul_sand', 'Soul Sand', { h: 0.5, t: SHOVEL, snd: 'sand' });
+def(156, 'soul_soil', 'Soul Soil', { h: 0.5, t: SHOVEL, snd: 'sand' });
+def(157, 'nether_bricks', 'Nether Bricks', { h: 2, t: PICK, need: 1, resist: 30 });
+def(158, 'red_nether_bricks', 'Red Nether Bricks', { h: 2, t: PICK, need: 1, resist: 30 });
+def(159, 'ancient_debris', 'Ancient Debris', { tex: { top: 'ancient_debris_top', bottom: 'ancient_debris_top', side: 'ancient_debris_side' }, h: 30, t: PICK, lv: 3, need: 1, resist: 1200 });
+def(160, 'netherite_block', 'Block of Netherite', { h: 50, t: PICK, lv: 3, need: 1, resist: 1200 });
+def(161, 'crying_obsidian', 'Crying Obsidian', { h: 50, t: PICK, lv: 3, need: 1, emit: 10, resist: 1200 });
+def(162, 'magma', 'Magma Block', { h: 0.5, t: PICK, need: 1, emit: 3 });
+def(163, 'shroomlight', 'Shroomlight', { h: 1, t: 'hoe', emit: 15, snd: 'grass' });
+def(164, 'nether_gold_ore', 'Nether Gold Ore', { h: 3, t: PICK, need: 1 });
+def(165, 'nether_quartz_ore', 'Nether Quartz Ore', { h: 3, t: PICK, need: 1 });
+def(166, 'end_stone', 'End Stone', { h: 3, t: PICK, need: 1, resist: 45 });
+def(167, 'end_stone_bricks', 'End Stone Bricks', { h: 3, t: PICK, need: 1, resist: 45 });
+def(168, 'purpur_block', 'Purpur Block', { h: 1.5, t: PICK, need: 1, resist: 30 });
+def(169, 'purpur_pillar', 'Purpur Pillar', { tex: { top: 'purpur_pillar_top', bottom: 'purpur_pillar_top', side: 'purpur_pillar' }, h: 1.5, t: PICK, need: 1, resist: 30 });
+// Stone, Building & Nature
+def(170, 'tuff', 'Tuff', { h: 1.5, t: PICK, need: 1, resist: 30 });
+def(171, 'calcite', 'Calcite', { h: 0.75, t: PICK, need: 1 });
+def(172, 'dripstone_block', 'Dripstone Block', { h: 1.5, t: PICK, need: 1 });
+def(173, 'cobbled_deepslate', 'Cobbled Deepslate', { h: 3.5, t: PICK, need: 1, resist: 30 });
+def(174, 'deepslate_bricks', 'Deepslate Bricks', { h: 3.5, t: PICK, need: 1, resist: 30 });
+def(175, 'deepslate_tiles', 'Deepslate Tiles', { h: 3.5, t: PICK, need: 1, resist: 30 });
+def(176, 'blackstone', 'Blackstone', { tex: { top: 'blackstone_top', bottom: 'blackstone_top', side: 'blackstone' }, h: 1.5, t: PICK, need: 1, resist: 30 });
+def(177, 'polished_blackstone', 'Polished Blackstone', { h: 2, t: PICK, need: 1, resist: 30 });
+def(178, 'gilded_blackstone', 'Gilded Blackstone', { h: 1.5, t: PICK, need: 1, resist: 30 });
+def(179, 'quartz_block', 'Block of Quartz', { tex: { top: 'quartz_block_top', bottom: 'quartz_block_bottom', side: 'quartz_block_side' }, h: 0.8, t: PICK, need: 1 });
+def(180, 'quartz_bricks', 'Quartz Bricks', { h: 0.8, t: PICK, need: 1 });
+def(181, 'mud', 'Mud', { h: 0.5, t: SHOVEL, snd: 'dirt' });
+def(182, 'packed_mud', 'Packed Mud', { h: 1, t: PICK, snd: 'dirt' });
+def(183, 'mud_bricks', 'Mud Bricks', { h: 1.5, t: PICK, need: 1 });
+def(184, 'moss_block', 'Moss Block', { h: 0.1, t: 'hoe', snd: 'grass' });
+def(185, 'hay_block', 'Hay Bale', { tex: { top: 'hay_block_top', bottom: 'hay_block_top', side: 'hay_block_side' }, h: 0.5, t: 'hoe', snd: 'grass', flam: 1 });
+def(186, 'bone_block', 'Bone Block', { tex: { top: 'bone_block_top', bottom: 'bone_block_top', side: 'bone_block_side' }, h: 2, t: PICK, need: 1 });
+def(187, 'melon', 'Melon', { tex: { top: 'melon_top', bottom: 'melon_top', side: 'melon_side' }, h: 1, t: AXE, snd: 'wood' });
+def(188, 'sponge', 'Sponge', { h: 0.6, t: 'hoe', snd: 'grass' });
+def(189, 'wet_sponge', 'Wet Sponge', { h: 0.6, t: 'hoe', snd: 'grass' });
+def(190, 'sea_lantern', 'Sea Lantern', { h: 0.3, emit: 15, snd: 'glass' });
+def(191, 'honeycomb_block', 'Honeycomb Block', { h: 0.6, snd: 'wood' });
+def(192, 'prismarine_bricks', 'Prismarine Bricks', { h: 1.5, t: PICK, need: 1, resist: 30 });
+def(193, 'dark_prismarine', 'Dark Prismarine', { h: 1.5, t: PICK, need: 1, resist: 30 });
+def(194, 'terracotta', 'Terracotta', { h: 1.25, t: PICK, need: 1, resist: 21 });
+// Concrete (16 colors)
+WOOL_COLORS.forEach(([k, n], i) => def(195 + i, k + '_concrete', n + ' Concrete', { h: 1.8, t: PICK, need: 1 }));
+// Extra Ores & Metal Blocks
+def(211, 'emerald_ore', 'Emerald Ore', { h: 3, t: PICK, lv: 2, need: 1 });
+def(212, 'emerald_block', 'Block of Emerald', { h: 5, t: PICK, lv: 2, need: 1, resist: 30 });
+def(213, 'copper_ore', 'Copper Ore', { h: 3, t: PICK, lv: 1, need: 1 });
+def(214, 'deepslate_coal_ore', 'Deepslate Coal Ore', { h: 4.5, t: PICK, need: 1 });
+def(215, 'deepslate_iron_ore', 'Deepslate Iron Ore', { h: 4.5, t: PICK, lv: 1, need: 1 });
+def(216, 'deepslate_gold_ore', 'Deepslate Gold Ore', { h: 4.5, t: PICK, lv: 2, need: 1 });
+def(217, 'deepslate_diamond_ore', 'Deepslate Diamond Ore', { h: 4.5, t: PICK, lv: 2, need: 1 });
+def(218, 'deepslate_redstone_ore', 'Deepslate Redstone Ore', { h: 4.5, t: PICK, lv: 2, need: 1 });
+def(219, 'deepslate_lapis_ore', 'Deepslate Lapis Ore', { h: 4.5, t: PICK, lv: 1, need: 1 });
+def(220, 'deepslate_emerald_ore', 'Deepslate Emerald Ore', { h: 4.5, t: PICK, lv: 2, need: 1 });
+def(221, 'raw_iron_block', 'Block of Raw Iron', { h: 5, t: PICK, lv: 1, need: 1, resist: 30 });
+def(222, 'raw_gold_block', 'Block of Raw Gold', { h: 5, t: PICK, lv: 2, need: 1, resist: 30 });
+def(223, 'raw_copper_block', 'Block of Raw Copper', { h: 5, t: PICK, lv: 1, need: 1, resist: 30 });
+// Utility, Redstone & Transport
+def(224, 'anvil', 'Anvil', { shape: SH.BOX, sel: [2 / 16, 0, 2 / 16, 14 / 16, 1, 14 / 16], tex: { top: 'anvil_top', bottom: 'anvil', side: 'anvil' }, cutout: 1, h: 5, t: PICK, need: 1, resist: 1200 });
+def(225, 'enchanting_table', 'Enchanting Table', { shape: SH.BOX, sel: [0, 0, 0, 1, 12 / 16, 1], tex: { top: 'enchanting_table_top', bottom: 'enchanting_table_bottom', side: 'enchanting_table_side' }, cutout: 1, h: 5, t: PICK, need: 1, resist: 1200 });
+def(226, 'brewing_stand', 'Brewing Stand', { shape: SH.TORCH, cutout: 1, h: 0.5, t: PICK, emit: 1, solid: false, flat: 'item_brewing_stand' });
+def(227, 'beacon', 'Beacon', { cutout: 1, h: 3, emit: 15, snd: 'glass' });
+def(228, 'bell', 'Bell', { shape: SH.BOX, sel: [4 / 16, 0, 4 / 16, 12 / 16, 15 / 16, 12 / 16], tex: { top: 'bell_top', bottom: 'bell_bottom', side: 'bell_side' }, cutout: 1, h: 5, t: PICK, flat: 'item_bell' });
+def(229, 'observer', 'Observer', { tex: { top: 'observer_top', bottom: 'observer_top', side: 'observer_side', front: 'observer_front' }, h: 3, t: PICK, need: 1 });
+def(230, 'dispenser', 'Dispenser', { tex: { top: 'furnace_top', bottom: 'furnace_top', side: 'furnace_side', front: 'dispenser_front' }, h: 3.5, t: PICK, need: 1 });
+def(231, 'dropper', 'Dropper', { tex: { top: 'furnace_top', bottom: 'furnace_top', side: 'furnace_side', front: 'dropper_front' }, h: 3.5, t: PICK, need: 1 });
+def(232, 'hopper', 'Hopper', { tex: { top: 'hopper_top', bottom: 'hopper_outside', side: 'hopper_outside' }, cutout: 1, h: 3, t: PICK, need: 1, flat: 'item_hopper' });
+def(233, 'note_block', 'Note Block', { h: 0.8, t: AXE, snd: 'wood', flam: 1 });
+def(234, 'jukebox', 'Jukebox', { tex: { top: 'jukebox_top', bottom: 'jukebox_side', side: 'jukebox_side' }, h: 2, t: AXE, snd: 'wood', flam: 1 });
+def(235, 'target', 'Target', { tex: { top: 'target_top', bottom: 'target_top', side: 'target_side' }, h: 0.5, t: 'hoe', snd: 'grass', flam: 1 });
+def(236, 'scaffolding', 'Scaffolding', { tex: { top: 'scaffolding_top', bottom: 'scaffolding_bottom', side: 'scaffolding_side' }, h: 0, cutout: 1, solid: false, climb: 1, snd: 'wood' });
+def(237, 'rail', 'Rail', { shape: SH.SNOW, h: 0.7, t: PICK, solid: false });
+def(238, 'powered_rail', 'Powered Rail', { shape: SH.SNOW, h: 0.7, t: PICK, solid: false });
+def(239, 'missing_block', 'Missing Block', { h: 1, noItem: 1, resist: 5 });
 
 // misc non-block textures that live in the same array texture
 for (let i = 0; i < 10; i++) texId('crack_' + i);
@@ -301,6 +428,24 @@ export function getBoxes(id, meta, sel, nb) {
       return NONE;
     case SH.TORCH:
       return sel ? TORCH_SEL[meta > 4 ? 0 : meta] : NONE;
+    case SH.LANTERN:
+      return [[5 / 16, 0, 5 / 16, 11 / 16, 9 / 16, 11 / 16]];
+    case SH.WALL:
+      return [[0.25, 0, 0.25, 0.75, sel ? 1 : 1.5, 0.75]];
+    case SH.PANE:
+      return [[7 / 16, 0, 0, 9 / 16, 1, 1]];
+    case SH.CARPET:
+      return [[0, 0, 0, 1, 1 / 16, 1]];
+    case SH.TRAPDOOR:
+      return meta & 4 ? [[0, 0, 0, 1, 1, 3 / 16]] : [[0, 0, 0, 1, 3 / 16, 1]];
+    case SH.PRESSURE_PLATE:
+      return sel ? [[1 / 16, 0, 1 / 16, 15 / 16, 1 / 16, 15 / 16]] : NONE;
+    case SH.BUTTON:
+      return sel ? [[5 / 16, 0, 6 / 16, 11 / 16, 2 / 16, 10 / 16]] : NONE;
+    case SH.CHAIN:
+      return [[6.5 / 16, 0, 6.5 / 16, 9.5 / 16, 1, 9.5 / 16]];
+    case SH.BOX:
+      return blocks[id].selBox ? [blocks[id].selBox] : FULL;
     case SH.SLAB:
       return meta & 1 ? SLAB_TOP : SLAB_BOT;
     case SH.STAIRS:
@@ -328,4 +473,27 @@ export function getBoxes(id, meta, sel, nb) {
       return BED_BOX;
   }
   return FULL;
+}
+
+registerMcBlocks(def, SH);
+
+export function clearModBlocks() {
+  for (let id = 240; id < BLOCK_CAP; id++) {
+    const b = blocks[id];
+    if (b && b.isMod) {
+      blocks[id] = null;
+      OPAQUE[id] = 0; LOPAC[id] = 0; LEMIT[id] = 0; SHAPE[id] = 0; SOLID[id] = 0; TRANSL[id] = 0; FLUID[id] = 0; REPLACEABLE[id] = 0; TICKS[id] = 0; LTERM[id] = 0;
+      delete B[b.key.toUpperCase()];
+    }
+  }
+}
+
+export function applyRegistrySnapshot(entries = []) {
+  clearModBlocks();
+  for (const e of entries) {
+    if (!e || e.id < 240 || e.id >= BLOCK_CAP) continue;
+    def(e.id, e.key, e.name, { ...e, isMod: true });
+    blocks[e.id].isMod = true;
+    if (e.drops) blocks[e.id].drops = e.drops;
+  }
 }

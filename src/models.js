@@ -29,6 +29,18 @@ const biped = (p) => ({ part, face, x, y, w, h }) => {
 const SKINS = {
   player: biped({ skin: 0xc8946c, hair: 0x3d2a16, shirt: 0x1fa8b8, pants: 0x3c3ca8, shoes: 0x555555, eye: 0xffffff, iris: 0x5a3ab0, mouth: 0x7a4a32, sleeve: 4 }),
   zombie: biped({ skin: 0x5a8f4f, hair: 0x4a7a44, shirt: 0x2a8a8a, pants: 0x3b3b98, shoes: 0x4a4a4a, eye: 0x101010, iris: 0x101010, mouth: 0x2f4f2a, sleeve: 4 }),
+  husk: biped({ skin: 0x8a8462, hair: 0x6e684a, shirt: 0x8f856d, pants: 0x6e6550, shoes: 0x4a4435, eye: 0x101010, iris: 0x101010, mouth: 0x3f3a2a, sleeve: 6 }),
+  stray: ({ part, face, x, y }) => {
+    const bone = 0xb4b8b8;
+    if (part === 'head' && face === 4) {
+      if ((y === 3 || y === 4) && (x === 1 || x === 2 || x === 5 || x === 6)) return 0x181818;
+      if (y === 5 && (x === 3 || x === 4)) return 0x404448;
+      if (y === 6 && x >= 1 && x <= 6) return x & 1 ? 0x202428 : 0x586068;
+    }
+    if (part === 'body') return y % 3 === 1 ? bone : 0x3a4248;
+    return (x + y) % 4 === 0 ? 0x505860 : bone;
+  },
+  slime: () => 0x58b846,
   skeleton: ({ part, face, x, y }) => {
     const bone = 0xc6c6c6;
     if (part === 'head' && face === 4) {
@@ -125,6 +137,9 @@ for (let i = 0; i < 4; i++) {
 const DEFS = {
   player: { skin: 'player', parts: bipedParts(4) },
   zombie: { skin: 'zombie', parts: bipedParts(4) },
+  husk: { skin: 'husk', parts: bipedParts(4) },
+  stray: { skin: 'stray', parts: bipedParts(2) },
+  slime: { skin: 'slime', parts: [{ name: 'body', pivot: [0, 8, 0], boxes: [box([-8, -8, -8], [16, 16, 16])] }] },
   skeleton: { skin: 'skeleton', parts: bipedParts(2) },
   creeper: {
     skin: 'creeper',
@@ -267,7 +282,7 @@ export class Models {
     for (const k in pose) delete pose[k];
     pose.head = [headPitch, headYaw, 0];
     switch (kind) {
-      case 'player': case 'zombie': case 'skeleton': {
+      case 'player': case 'zombie': case 'skeleton': case 'husk': case 'stray': {
         pose.legR = [a * 1.4 * am, 0, 0];
         pose.legL = [b * 1.4 * am, 0, 0];
         if (kind === 'player') {

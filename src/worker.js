@@ -2,6 +2,7 @@
 import { WorldGen } from './worldgen.js';
 import { initLight } from './light.js';
 import { meshChunk } from './mesher.js';
+import { applyRegistrySnapshot } from './blocks.js';
 
 let gen = null;
 
@@ -10,6 +11,9 @@ self.onmessage = (e) => {
   switch (m.type) {
     case 'init':
       gen = new WorldGen(m.seed);
+      break;
+    case 'registry':
+      applyRegistrySnapshot(m.snapshot || []);
       break;
     case 'gen': {
       const { blocks, meta } = gen.generate(m.cx, m.cz);

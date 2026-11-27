@@ -34,6 +34,26 @@ export const rand2 = (x, z, seed) => hash2(x, z, seed) / 4294967296;
 
 const fade = (t) => t * t * t * (t * (t * 6 - 15) + 10);
 
+const g2 = (h, x, y) => {
+  switch (h & 7) {
+    case 0: return x + y;
+    case 1: return -x + y;
+    case 2: return x - y;
+    case 3: return -x - y;
+    case 4: return x;
+    case 5: return -x;
+    case 6: return y;
+    default: return -y;
+  }
+};
+
+const g3 = (h, x, y, z) => {
+  h &= 15;
+  const a = h < 8 ? x : y;
+  const b = h < 4 ? y : h === 12 || h === 14 ? x : z;
+  return ((h & 1) === 0 ? a : -a) + ((h & 2) === 0 ? b : -b);
+};
+
 export class Perlin {
   constructor(seed) {
     const p = new Uint8Array(256);
@@ -53,20 +73,8 @@ export class Perlin {
     const X = xi & 255, Y = yi & 255;
     const u = fade(xf), v = fade(yf);
     const a = p[X] + Y, b = p[X + 1] + Y;
-    const g = (h, x, y) => {
-      switch (h & 7) {
-        case 0: return x + y;
-        case 1: return -x + y;
-        case 2: return x - y;
-        case 3: return -x - y;
-        case 4: return x;
-        case 5: return -x;
-        case 6: return y;
-        default: return -y;
-      }
-    };
-    const n00 = g(p[a], xf, yf), n10 = g(p[b], xf - 1, yf);
-    const n01 = g(p[a + 1], xf, yf - 1), n11 = g(p[b + 1], xf - 1, yf - 1);
+    const n00 = g2(p[a], xf, yf), n10 = g2(p[b], xf - 1, yf);
+    const n01 = g2(p[a + 1], xf, yf - 1), n11 = g2(p[b + 1], xf - 1, yf - 1);
     const nx0 = n00 + u * (n10 - n00), nx1 = n01 + u * (n11 - n01);
     return nx0 + v * (nx1 - nx0);
   }
@@ -78,17 +86,11 @@ export class Perlin {
     const u = fade(xf), v = fade(yf), w = fade(zf);
     const A = p[X] + Y, AA = p[A] + Z, AB = p[A + 1] + Z;
     const Bq = p[X + 1] + Y, BA = p[Bq] + Z, BB = p[Bq + 1] + Z;
-    const g = (h, x, y, z) => {
-      h &= 15;
-      const a = h < 8 ? x : y;
-      const b = h < 4 ? y : h === 12 || h === 14 ? x : z;
-      return ((h & 1) === 0 ? a : -a) + ((h & 2) === 0 ? b : -b);
-    };
     const x1 = xf - 1, y1 = yf - 1, z1 = zf - 1;
-    const l1 = g(p[AA], xf, yf, zf), l2 = g(p[BA], x1, yf, zf);
-    const l3 = g(p[AB], xf, y1, zf), l4 = g(p[BB], x1, y1, zf);
-    const l5 = g(p[AA + 1], xf, yf, z1), l6 = g(p[BA + 1], x1, yf, z1);
-    const l7 = g(p[AB + 1], xf, y1, z1), l8 = g(p[BB + 1], x1, y1, z1);
+    const l1 = g3(p[AA], xf, yf, zf), l2 = g3(p[BA], x1, yf, zf);
+    const l3 = g3(p[AB], xf, y1, zf), l4 = g3(p[BB], x1, y1, zf);
+    const l5 = g3(p[AA + 1], xf, yf, z1), l6 = g3(p[BA + 1], x1, yf, z1);
+    const l7 = g3(p[AB + 1], xf, y1, z1), l8 = g3(p[BB + 1], x1, y1, z1);
     const a1 = l1 + u * (l2 - l1), a2 = l3 + u * (l4 - l3);
     const a3 = l5 + u * (l6 - l5), a4 = l7 + u * (l8 - l7);
     const b1 = a1 + v * (a2 - a1), b2 = a3 + v * (a4 - a3);

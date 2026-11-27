@@ -1,17 +1,48 @@
 // Item registry, tool/food/armor stats, crafting & smelting recipes, block drops.
-import { B, blocks, SH, WOOL_COLORS, isLeaves } from './blocks.js';
+import { B, blocks, BLOCK_CAP, SH, WOOL_COLORS, isLeaves } from './blocks.js';
 
-export const items = new Array(512).fill(null);
+export const ITEM_CAP = BLOCK_CAP + 1024;
+export const items = new Array(ITEM_CAP).fill(null);
 export const I = {};
 export const itemByKey = new Map();
-let nextId = 256;
+let nextId = BLOCK_CAP;
 
 function it(key, name, o = {}) {
+  if (nextId >= ITEM_CAP) throw new Error(`Item ID cap exhausted (max ${ITEM_CAP})`);
   const id = nextId++;
   items[id] = { id, key, name, stack: 64, icon: 'item_' + key, ...o };
   I[key.toUpperCase()] = id;
   itemByKey.set(key, id);
   return id;
+}
+
+export function registerModBlockItem(b) {
+  if (!b || b.id <= 0 || b.id >= BLOCK_CAP) return null;
+  const flat = b.flat ?? (b.shape === SH.CROSS ? b.key : null);
+  items[b.id] = { id: b.id, key: b.key, name: b.name, stack: 64, block: b.id, icon: flat, hidden: !!b.noItem, isMod: true };
+  itemByKey.set(b.key, b.id);
+  if (!CREATIVE.includes(b.id) && !b.noItem) CREATIVE.push(b.id);
+  return items[b.id];
+}
+
+export function registerModItem(key, name, o = {}) {
+  const existing = itemByKey.get(key);
+  if (existing !== undefined) return existing;
+  const id = it(key, name, { ...o, isMod: true });
+  if (!CREATIVE.includes(id)) CREATIVE.push(id);
+  return id;
+}
+
+export function clearModItems() {
+  for (let i = 240; i < nextId; i++) {
+    const d = items[i];
+    if (d && d.isMod) {
+      itemByKey.delete(d.key);
+      items[i] = null;
+      const ci = CREATIVE.indexOf(i);
+      if (ci >= 0) CREATIVE.splice(ci, 1);
+    }
+  }
 }
 
 // block items share the block id
@@ -30,7 +61,7 @@ it('charcoal', 'Charcoal', { fuel: 1600 });
 it('iron_ingot', 'Iron Ingot');
 it('gold_ingot', 'Gold Ingot');
 it('diamond', 'Diamond');
-it('redstone', 'Redstone Dust');
+it('redstone', 'Redstone Dust', { place: B.REDSTONE_WIRE });
 it('lapis', 'Lapis Lazuli');
 it('flint', 'Flint');
 it('feather', 'Feather');
@@ -47,6 +78,49 @@ it('book', 'Book');
 it('wheat_seeds', 'Wheat Seeds', { place: B.WHEAT });
 it('wheat', 'Wheat');
 it('bowl', 'Bowl');
+it('slimeball', 'Slimeball');
+it('shield', 'Shield', { stack: 1, dur: 336, tex: 'item_shield' });
+it('amethyst_shard', 'Amethyst Shard', { tex: 'item_amethyst_shard' });
+it('copper_ingot', 'Copper Ingot', { tex: 'item_copper_ingot' });
+it('baked_potato', 'Baked Potato', { food: { hunger: 5, sat: 6 }, tex: 'item_baked_potato' });
+it('beetroot', 'Beetroot', { food: { hunger: 2, sat: 2.4 }, tex: 'item_beetroot' });
+it('emerald', 'Emerald');
+it('quartz', 'Nether Quartz');
+it('netherite_ingot', 'Netherite Ingot');
+it('netherite_scrap', 'Netherite Scrap');
+it('blaze_rod', 'Blaze Rod', { fuel: 2400 });
+it('blaze_powder', 'Blaze Powder');
+it('ghast_tear', 'Ghast Tear');
+it('nether_star', 'Nether Star');
+it('ender_pearl', 'Ender Pearl', { stack: 16 });
+it('ender_eye', 'Eye of Ender');
+it('prismarine_shard', 'Prismarine Shard');
+it('prismarine_crystals', 'Prismarine Crystals');
+it('honeycomb', 'Honeycomb');
+it('raw_iron', 'Raw Iron');
+it('raw_gold', 'Raw Gold');
+it('raw_copper', 'Raw Copper');
+it('totem_of_undying', 'Totem of Undying', { stack: 1 });
+it('spyglass', 'Spyglass', { stack: 1 });
+it('compass', 'Compass');
+it('clock', 'Clock');
+it('fire_charge', 'Fire Charge');
+it('wind_charge', 'Wind Charge');
+it('elytra', 'Elytra', { stack: 1, dur: 432 });
+it('saddle', 'Saddle', { stack: 1 });
+it('name_tag', 'Name Tag');
+it('lead', 'Lead');
+it('minecart', 'Minecart', { stack: 1 });
+it('glass_bottle', 'Glass Bottle');
+it('experience_bottle', 'Bottle o\' Enchanting');
+it('music_disc_13', 'Music Disc (13)', { stack: 1 });
+it('music_disc_cat', 'Music Disc (Cat)', { stack: 1 });
+it('music_disc_blocks', 'Music Disc (Blocks)', { stack: 1 });
+it('music_disc_pigstep', 'Music Disc (Pigstep)', { stack: 1 });
+for (const c of ['white', 'orange', 'magenta', 'light_blue', 'yellow', 'lime', 'pink', 'gray', 'light_gray', 'cyan', 'purple', 'blue', 'brown', 'green', 'red', 'black']) {
+  const label = c.replace('_', ' ').replace(/\b\w/g, (m) => m.toUpperCase());
+  it(c + '_dye', label + ' Dye');
+}
 
 // ---- tools --------------------------------------------------------------------
 export const TIERS = {
@@ -55,6 +129,7 @@ export const TIERS = {
   iron: { tier: 2, speed: 6, dur: 250, dmg: 2, name: 'Iron' },
   golden: { tier: 0, speed: 12, dur: 32, dmg: 0, name: 'Golden' },
   diamond: { tier: 3, speed: 8, dur: 1561, dmg: 3, name: 'Diamond' },
+  netherite: { tier: 4, speed: 9, dur: 2031, dmg: 4, name: 'Netherite' },
 };
 const TOOL_KINDS = [['sword', 'Sword', 4], ['pickaxe', 'Pickaxe', 2], ['axe', 'Axe', 3], ['shovel', 'Shovel', 1], ['hoe', 'Hoe', 0]];
 for (const m in TIERS) {
@@ -72,12 +147,24 @@ it('bucket', 'Bucket', { stack: 16 });
 it('water_bucket', 'Water Bucket', { stack: 1 });
 it('lava_bucket', 'Lava Bucket', { stack: 1, fuel: 20000 });
 it('bow', 'Bow', { stack: 1, dur: 384, fuel: 300 });
+it('crossbow', 'Crossbow', { stack: 1, dur: 465 });
+it('trident', 'Trident', { stack: 1, dur: 250, dmg: 9 });
+it('mace', 'Mace', { stack: 1, dur: 500, dmg: 6 });
 it('arrow', 'Arrow');
+it('boat', 'Oak Boat', { stack: 1, fuel: 400 });
 
 // ---- food ---------------------------------------------------------------------
 const food = (hunger, sat, o = {}) => ({ food: { hunger, sat }, ...o });
 it('apple', 'Apple', food(4, 2.4));
 it('golden_apple', 'Golden Apple', food(4, 9.6, { always: true }));
+it('carrot', 'Carrot', food(3, 3.6));
+it('golden_carrot', 'Golden Carrot', food(6, 14.4));
+it('potato', 'Potato', food(1, 0.6));
+it('melon_slice', 'Melon Slice', food(2, 1.2));
+it('pumpkin_pie', 'Pumpkin Pie', food(8, 4.8));
+it('cookie', 'Cookie', food(2, 0.4));
+it('sweet_berries', 'Sweet Berries', food(2, 0.4));
+it('honey_bottle', 'Honey Bottle', food(6, 1.2, { stack: 16 }));
 it('bread', 'Bread', food(5, 6));
 it('porkchop', 'Raw Porkchop', food(3, 1.8));
 it('cooked_porkchop', 'Cooked Porkchop', food(8, 12.8));
@@ -96,6 +183,7 @@ export const ARMOR_MATS = {
   golden: { name: 'Golden', pts: [2, 5, 3, 1], dur: 7 },
   iron: { name: 'Iron', pts: [2, 6, 5, 2], dur: 15 },
   diamond: { name: 'Diamond', pts: [3, 8, 6, 3], dur: 33 },
+  netherite: { name: 'Netherite', pts: [3, 8, 6, 3], dur: 37 },
 };
 const ARMOR_SLOTS = [['helmet', 'Helmet', 11], ['chestplate', 'Chestplate', 16], ['leggings', 'Leggings', 15], ['boots', 'Boots', 13]];
 const LEATHER_NAMES = ['Leather Cap', 'Leather Tunic', 'Leather Pants', 'Leather Boots'];
@@ -114,7 +202,11 @@ const FUEL = {
   [B.OAK_STAIRS]: 300, [B.BIRCH_STAIRS]: 300, [B.SPRUCE_STAIRS]: 300, [B.DOOR]: 200, [B.LADDER]: 300,
 };
 for (let i = 0; i < 16; i++) FUEL[B.WOOL + i] = 100;
-export const fuelTime = (id) => (id < 256 ? FUEL[id] || 0 : items[id]?.fuel || 0);
+export const fuelTime = (id) => (id < BLOCK_CAP ? FUEL[id] || 0 : items[id]?.fuel || 0);
+
+export function smelting(input, out) {
+  SMELT.set(input, out);
+}
 
 // ---- smelting -------------------------------------------------------------------
 export const SMELT = new Map([
@@ -133,12 +225,12 @@ const G = {
 };
 export const recipes = [];
 const norm = (x) => (typeof x === 'string' ? G[x.slice(1)] : x);
-function shaped(out, count, pattern, key) {
+export function shaped(out, count, pattern, key) {
   const h = pattern.length, w = pattern[0].length, grid = [];
   for (const row of pattern) for (const ch of row) grid.push(ch === ' ' ? 0 : norm(key[ch]));
   recipes.push({ w, h, grid, out, count });
 }
-function shapeless(out, count, list) {
+export function shapeless(out, count, list) {
   recipes.push({ shapeless: list.map(norm), out, count });
 }
 const P = '#planks';
@@ -223,6 +315,40 @@ blockOf(B.DIAMOND_BLOCK, I.DIAMOND);
 blockOf(B.COAL_BLOCK, I.COAL);
 blockOf(B.LAPIS_BLOCK, I.LAPIS);
 blockOf(B.REDSTONE_BLOCK, I.REDSTONE);
+shaped(I.BOAT, 1, ['P P', 'PPP'], { P });
+shaped(B.LEVER, 1, ['S', 'C'], { S: I.STICK, C: B.COBBLESTONE });
+shaped(B.STONE_BUTTON, 1, ['S'], { S: B.STONE });
+shaped(B.PRESSURE_PLATE, 1, ['PP'], { P });
+shaped(B.REDSTONE_LAMP, 1, [' R ', 'RGR', ' R '], { R: I.REDSTONE, G: B.GLOWSTONE });
+shaped(B.PISTON, 1, ['PPP', 'CIC', 'CRC'], { P, C: B.COBBLESTONE, I: I.IRON_INGOT, R: I.REDSTONE });
+shapeless(B.STICKY_PISTON, 1, [B.PISTON, I.SLIMEBALL]);
+shaped(B.REPEATER, 1, ['TRT', 'SSS'], { T: B.TORCH, R: I.REDSTONE, S: B.STONE });
+shaped(I.SHIELD, 1, ['WIW', 'WWW', ' W '], { W: P, I: I.IRON_INGOT });
+shaped(B.AMETHYST_BLOCK, 1, ['AA', 'AA'], { A: I.AMETHYST_SHARD });
+blockOf(B.COPPER_BLOCK, I.COPPER_INGOT);
+shaped(B.LANTERN, 1, ['III', 'ITI', 'III'], { I: I.IRON_INGOT, T: B.TORCH });
+shaped(B.CAMPFIRE, 1, [' S ', 'STS', 'LLL'], { S: I.STICK, T: I.COAL, L: [B.LOG, B.BIRCH_LOG, B.SPRUCE_LOG] });
+shaped(B.BARREL, 1, ['PSP', 'P P', 'PSP'], { P, S: [B.OAK_SLAB, B.BIRCH_SLAB, B.SPRUCE_SLAB] });
+blockOf(B.EMERALD_BLOCK, I.EMERALD);
+blockOf(B.NETHERITE_BLOCK, I.NETHERITE_INGOT);
+blockOf(B.HAY_BLOCK, I.WHEAT);
+blockOf(B.HONEYCOMB_BLOCK, I.HONEYCOMB);
+shaped(B.QUARTZ_BLOCK, 1, ['QQ', 'QQ'], { Q: I.QUARTZ });
+shaped(B.ANVIL, 1, ['BBB', ' I ', 'III'], { B: B.IRON_BLOCK, I: I.IRON_INGOT });
+shaped(B.ENCHANTING_TABLE, 1, [' B ', 'DOD', 'OOO'], { B: I.BOOK, D: I.DIAMOND, O: B.OBSIDIAN });
+shaped(B.BEACON, 1, ['GGG', 'GSG', 'OOO'], { G: B.GLASS, S: I.NETHER_STAR, O: B.OBSIDIAN });
+shaped(B.OBSERVER, 1, ['CCC', 'RRQ', 'CCC'], { C: B.COBBLESTONE, R: I.REDSTONE, Q: I.QUARTZ });
+shaped(B.RAIL, 16, ['I I', 'ISI', 'I I'], { I: I.IRON_INGOT, S: I.STICK });
+shaped(B.POWERED_RAIL, 6, ['G G', 'GSG', 'GRG'], { G: I.GOLD_INGOT, S: I.STICK, R: I.REDSTONE });
+shaped(I.MINECART, 1, ['I I', 'III'], { I: I.IRON_INGOT });
+shaped(I.COMPASS, 1, [' I ', 'IRI', ' I '], { I: I.IRON_INGOT, R: I.REDSTONE });
+shaped(I.CLOCK, 1, [' G ', 'GRG', ' G '], { G: I.GOLD_INGOT, R: I.REDSTONE });
+shaped(I.GOLDEN_APPLE, 1, ['GGG', 'GAG', 'GGG'], { G: I.GOLD_INGOT, A: I.APPLE });
+shapeless(I.ENDER_EYE, 1, [I.ENDER_PEARL, I.BLAZE_POWDER]);
+SMELT.set(I.POTATO, I.BAKED_POTATO);
+SMELT.set(B.ANCIENT_DEBRIS, I.NETHERITE_SCRAP);
+SMELT.set(B.COPPER_ORE, I.COPPER_INGOT);
+SMELT.set(B.EMERALD_ORE, I.EMERALD);
 
 const ingMatch = (ing, id) => (Array.isArray(ing) ? ing.includes(id) : ing === id);
 
@@ -291,6 +417,10 @@ export function getDrops(id, meta, tool, rand = Math.random) {
   const b = blocks[id];
   if (!b || !canHarvest(id, tool)) return [];
   const one = (i, c = 1) => [{ id: i, count: c }];
+  if (b.drops) {
+    if (typeof b.drops === 'number') return one(b.drops, 1);
+    if (b.drops.id) return one(b.drops.id, b.drops.count || 1);
+  }
   const shears = tool && tool.tool === 'shears';
   switch (id) {
     case B.STONE: return one(B.COBBLESTONE);
@@ -321,6 +451,8 @@ export function getDrops(id, meta, tool, rand = Math.random) {
     case B.FURNACE_LIT: return one(B.FURNACE);
     case B.DOOR: return meta & 8 ? [] : one(B.DOOR);
     case B.BED: return meta & 4 ? [] : one(B.BED);
+    case B.REDSTONE_LAMP_ON: return one(B.REDSTONE_LAMP);
+    case B.REDSTONE_WIRE: return one(I.REDSTONE);
   }
   return one(id);
 }
@@ -338,6 +470,12 @@ export function blockXp(id, rand = Math.random) {
 
 export const maxStack = (id) => items[id]?.stack ?? 64;
 export const itemName = (id) => items[id]?.name ?? 'Unknown';
+export function itemLight(id) {
+  if (!id) return 0;
+  if (id < BLOCK_CAP) return blocks[id]?.emit || 0;
+  if (id === I.LAVA_BUCKET) return 15;
+  return 0;
+}
 
 // creative inventory order
 export const CREATIVE = (() => {
@@ -353,8 +491,12 @@ export const CREATIVE = (() => {
   add(B.COBBLESTONE_STAIRS, B.STONE_BRICK_STAIRS, B.BRICK_STAIRS, B.SANDSTONE_STAIRS, B.OAK_STAIRS, B.BIRCH_STAIRS, B.SPRUCE_STAIRS);
   for (let i = 0; i < 16; i++) add(B.WOOL + i);
   add(B.CRAFTING_TABLE, B.FURNACE, B.CHEST, B.TORCH, B.LADDER, B.DOOR, B.FENCE, B.BED, B.TNT);
+  add(B.LEVER, B.STONE_BUTTON, B.PRESSURE_PLATE, B.REDSTONE_LAMP, B.PISTON, B.STICKY_PISTON, B.REPEATER);
+  add(B.AMETHYST_BLOCK, B.DEEPSLATE, B.COPPER_BLOCK, B.BASALT, B.CHERRY_PLANKS, B.BAMBOO_PLANKS, B.BARREL, B.LANTERN, B.PRISMARINE, B.CAMPFIRE);
+  for (let i = 132; i < BLOCK_CAP; i++) if (blocks[i] && !blocks[i].noItem) add(i);
   add(B.SAPLING, B.BIRCH_SAPLING, B.SPRUCE_SAPLING, B.TALL_GRASS, B.DEAD_BUSH, B.DANDELION, B.POPPY, B.CORNFLOWER, B.ALLIUM, B.DAISY);
   add(B.BROWN_MUSHROOM, B.RED_MUSHROOM, B.SUGAR_CANE);
-  for (let i = 256; i < nextId; i++) add(i);
+  add(I.SHIELD, I.SLIMEBALL, I.AMETHYST_SHARD, I.COPPER_INGOT, I.BAKED_POTATO, I.BEETROOT);
+  for (let i = BLOCK_CAP; i < nextId; i++) add(i);
   return out;
 })();

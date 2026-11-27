@@ -1,6 +1,25 @@
 // Fully synthesised audio: every sound effect and the ambient music is generated with WebAudio.
+// Inspired by IMB11's Sounds mod for tactile UI, inventory, item, and block interaction feedback.
 const rnd = Math.random;
 const rr = (a, b) => a + rnd() * (b - a);
+
+// Classify an item or block definition into an acoustic interaction material.
+export function itemSoundMat(idOrDef, blocksLookup = null) {
+  const def = typeof idOrDef === 'object' ? idOrDef : null;
+  const key = String((def && (def.key || def.name)) || idOrDef || '').toLowerCase();
+  const blk = (def && def.block !== undefined && blocksLookup) ? blocksLookup[def.block] : (def && def.sound ? def : null);
+  if (blk && blk.sound) {
+    if (blk.sound === 'wood' || blk.sound === 'grass' || blk.sound === 'sand' || blk.sound === 'gravel' || blk.sound === 'snow' || blk.sound === 'cloth' || blk.sound === 'glass' || blk.sound === 'metal') return blk.sound;
+  }
+  if (def && (def.mat === 'iron' || def.mat === 'gold' || def.mat === 'golden' || def.mat === 'diamond' || def.mat === 'netherite')) return 'metal';
+  if (/iron|gold|diamond|emerald|copper|netherite|anvil|bucket|shears|flint|rail|chain|lantern|bell|compass|clock/.test(key)) return 'metal';
+  if (/book|paper|map/.test(key)) return 'paper';
+  if (/glass|bottle|glowstone|beacon|sea_lantern|amethyst|ice/.test(key)) return 'glass';
+  if (/wool|leather|carpet|bed|banner/.test(key)) return 'cloth';
+  if (/wood|plank|log|stick|bow|arrow|boat|chest|door|barrel|fence|ladder|crafting|sapling/.test(key)) return 'wood';
+  if (/apple|bread|beef|pork|chicken|mutton|carrot|potato|melon|berry|berries|pie|cookie|stew|wheat|seed|flesh|beetroot/.test(key)) return 'organic';
+  return 'stone';
+}
 
 export class AudioSys {
   constructor() {
@@ -8,6 +27,7 @@ export class AudioSys {
     this.vol = { master: 1, sfx: 1, music: 0.6 };
     this.lx = 0; this.ly = 0; this.lz = 0; this.lyaw = 0;
     this.underwater = false;
+    this.overhaul = true;
     this.musicOn = false;
     this.nextMusic = 0;
     this.musicNotesUntil = 0;
@@ -49,6 +69,19 @@ export class AudioSys {
     this.reverbGain.gain.value = 0.55;
     this.reverb.connect(this.reverbGain);
     this.reverbGain.connect(this.music);
+    // Subtle room/cave spatial reflection bus for positional interaction & world sounds
+    const sLen = (ctx.sampleRate * 0.65) | 0;
+    const sIr = ctx.createBuffer(2, sLen, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) {
+      const ch = sIr.getChannelData(c);
+      for (let i = 0; i < sLen; i++) ch[i] = (rnd() * 2 - 1) * Math.pow(1 - i / sLen, 4.2);
+    }
+    this.sfxReverb = ctx.createConvolver();
+    this.sfxReverb.buffer = sIr;
+    this.sfxReverbGain = ctx.createGain();
+    this.sfxReverbGain.gain.value = 0.2;
+    this.sfxReverb.connect(this.sfxReverbGain);
+    this.sfxReverbGain.connect(this.filter);
     this.applyVolume();
   }
   applyVolume() {
@@ -129,18 +162,25 @@ export class AudioSys {
   play(name, x, y, z, vol = 1, pitch = 1) {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running' || this.vol.sfx <= 0) return;
-    let gain = vol, pan = 0;
+    const isOverhaul = name === 'ui_hover' || name === 'ui_scroll' || name === 'ui_type' || name === 'ui_backspace'
+      || name === 'ui_page' || name === 'ui_open' || name === 'ui_close' || name === 'hotbar_scroll'
+      || name === 'chat_pop' || name === 'photo_shutter' || name === 'item_swap' || name === 'tool_break'
+      || name === 'shield_block' || name === 'craft_open' || name === 'furnace_open' || name === 'anvil'
+      || name === 'enchant' || name.startsWith('inv_') || name.startsWith('item_equip');
+    if (!this.overhaul && isOverhaul) return;
+    let gain = vol, pan = 0, dist = 0;
     if (x !== undefined) {
       const dx = x - this.lx, dy = y - this.ly, dz = z - this.lz;
-      const d = Math.hypot(dx, dy, dz);
+      dist = Math.hypot(dx, dy, dz);
       const range = 16 * Math.max(1, vol);
-      if (d > range) return;
-      gain = Math.min(1, vol) * (1 - d / range);
-      if (d > 0.5) pan = Math.max(-1, Math.min(1, ((dx * -Math.cos(this.lyaw) + dz * -Math.sin(this.lyaw)) / d) * 0.8));
+      if (dist > range) return;
+      gain = Math.min(1, vol) * (1 - dist / range);
+      if (dist > 0.5) pan = Math.max(-1, Math.min(1, ((dx * -Math.cos(this.lyaw) + dz * -Math.sin(this.lyaw)) / dist) * 0.8));
     }
     // avoid stacking the exact same sound many times in one instant
+    const minGap = name === 'ui_hover' ? 0.045 : name === 'ui_scroll' ? 0.035 : name === 'chat_pop' ? 0.14 : 0.03;
     const now = ctx.currentTime, lk = this.last.get(name);
-    if (lk && now - lk < 0.03) return;
+    if (lk && now - lk < minGap) return;
     this.last.set(name, now);
     const g = ctx.createGain();
     g.gain.value = gain;
@@ -151,10 +191,22 @@ export class AudioSys {
       g.connect(p);
       p.connect(this.sfx);
     } else g.connect(this.sfx);
+    if (this.overhaul && this.sfxReverb && x !== undefined && dist > 2.2) {
+      const wet = ctx.createGain();
+      wet.gain.value = Math.min(0.45, (dist / 16) * 0.35);
+      g.connect(wet);
+      wet.connect(this.sfxReverb);
+    }
     this._voice(name, out, now + 0.001, pitch);
   }
-  ui(name) {
-    this.play(name, undefined, 0, 0, 0.6, 1);
+  ui(name, pitch = 1) {
+    this.play(name, undefined, 0, 0, 0.58, pitch);
+  }
+  playItem(kind, idOrDef, x, y, z, vol = 0.55) {
+    const mat = itemSoundMat(idOrDef);
+    const name = `${kind}_${mat}`;
+    if (x !== undefined) this.play(name, x, y, z, vol, rr(0.94, 1.06));
+    else this.play(name, undefined, 0, 0, vol, rr(0.95, 1.05));
   }
 
   _material(m, out, t, p, kind) {
@@ -192,6 +244,11 @@ export class AudioSys {
           this.noise(out, t, 0.05, { type: 'highpass', freq: 3000, gain: v * 0.4 });
         }
         break;
+      case 'metal':
+        this.tone(out, t, 0.14 * d, { type: 'triangle', freq: 620 * p, to: 410 * p, gain: v * 0.55 });
+        this.tone(out, t, 0.18 * d, { freq: 1480 * p, gain: v * 0.28 });
+        this.noise(out, t, 0.04, { freq: 3400 * p, q: 3, gain: v * 0.4 });
+        break;
       default: // stone
         this.noise(out, t, 0.07 * d, { freq: 1900 * p, q: 1.6, gain: v * 0.75 });
         this.tone(out, t, 0.06 * d, { type: 'triangle', freq: 170 * p, to: 110 * p, gain: v * 0.6 });
@@ -200,6 +257,31 @@ export class AudioSys {
   }
 
   _voice(name, out, t, p) {
+    if (name.startsWith('inv_pickup_') || name.startsWith('inv_place_') || name.startsWith('inv_drop_') || name.startsWith('item_equip_')) {
+      const mat = name.slice(name.lastIndexOf('_') + 1);
+      const isPickup = name.startsWith('inv_pickup_');
+      const isDrop = name.startsWith('inv_drop_');
+      const isEquip = name.startsWith('item_equip_');
+      const pitch = (isPickup ? 1.18 : isDrop ? 0.84 : isEquip ? 1.05 : 0.96) * p;
+      if (mat === 'metal') {
+        this.tone(out, t, 0.09, { type: 'triangle', freq: 780 * pitch, to: isPickup ? 980 * pitch : 540 * pitch, gain: 0.26 });
+        this.tone(out, t + 0.015, 0.07, { freq: 1750 * pitch, gain: 0.12 });
+      } else if (mat === 'paper') {
+        this.noise(out, t, 0.08, { freq: 2400 * pitch, to: 1100 * pitch, q: 1.2, gain: 0.32, a: 0.01 });
+      } else if (mat === 'glass') {
+        this.tone(out, t, 0.08, { freq: 2250 * pitch, to: 1850 * pitch, gain: 0.18 });
+      } else if (mat === 'cloth' || mat === 'organic') {
+        this.noise(out, t, 0.07, { type: 'lowpass', freq: 1050 * pitch, to: 420 * pitch, gain: 0.35, a: 0.008 });
+      } else if (mat === 'wood') {
+        this.tone(out, t, 0.06, { type: 'triangle', freq: 320 * pitch, to: 210 * pitch, gain: 0.35 });
+        this.noise(out, t, 0.035, { freq: 1200 * pitch, q: 2.5, gain: 0.22 });
+      } else {
+        this.tone(out, t, 0.055, { type: 'triangle', freq: 260 * pitch, to: 170 * pitch, gain: 0.28 });
+        this.noise(out, t, 0.035, { freq: 2100 * pitch, q: 2.4, gain: 0.28 });
+      }
+      if (isDrop) this.noise(out, t + 0.01, 0.09, { type: 'bandpass', freq: 900 * p, to: 400 * p, q: 1, gain: 0.24 });
+      return;
+    }
     const us = name.indexOf('_');
     const head = us > 0 ? name.slice(0, us) : name, tail = us > 0 ? name.slice(us + 1) : '';
     if (head === 'step') return this._material(tail, out, t, p * rr(0.9, 1.1), 0);
@@ -207,8 +289,78 @@ export class AudioSys {
     if (head === 'place') return this._material(tail, out, t, p * rr(0.7, 0.85), 2);
     switch (name) {
       case 'click':
-        this.noise(out, t, 0.03, { freq: 2200, q: 4, gain: 0.5 });
-        this.tone(out, t, 0.04, { type: 'square', freq: 900, to: 500, gain: 0.12 });
+        this.noise(out, t, 0.03, { freq: 2200 * p, q: 4, gain: 0.5 });
+        this.tone(out, t, 0.04, { type: 'square', freq: 900 * p, to: 500 * p, gain: 0.12 });
+        break;
+      case 'ui_hover':
+        this.noise(out, t, 0.018, { freq: 3100 * p, q: 5, gain: 0.18, a: 0.002 });
+        this.tone(out, t, 0.022, { type: 'sine', freq: 1250 * p, to: 1450 * p, gain: 0.06 });
+        break;
+      case 'ui_scroll':
+        this.noise(out, t, 0.02, { freq: 2400 * p, q: 6, gain: 0.22, a: 0.002 });
+        this.tone(out, t, 0.025, { type: 'triangle', freq: 680 * p, to: 760 * p, gain: 0.1 });
+        break;
+      case 'ui_type':
+        this.noise(out, t, 0.02, { freq: rr(1900, 2600) * p, q: 3.5, gain: 0.22, a: 0.002 });
+        this.tone(out, t, 0.025, { type: 'triangle', freq: rr(420, 520) * p, to: 260 * p, gain: 0.14 });
+        break;
+      case 'ui_backspace':
+        this.noise(out, t, 0.028, { freq: 1200 * p, q: 2.5, gain: 0.24, a: 0.002 });
+        this.tone(out, t, 0.035, { type: 'triangle', freq: 290 * p, to: 170 * p, gain: 0.18 });
+        break;
+      case 'ui_page':
+        this.noise(out, t, 0.12, { freq: 2800 * p, to: 1100 * p, q: 0.9, gain: 0.34, a: 0.015 });
+        this.noise(out, t + 0.04, 0.08, { freq: 1800 * p, to: 3200 * p, q: 1.4, gain: 0.18, a: 0.01 });
+        break;
+      case 'ui_open':
+        this.noise(out, t, 0.08, { type: 'bandpass', freq: 700, to: 1700, q: 1.4, gain: 0.35, a: 0.01 });
+        this.tone(out, t + 0.02, 0.08, { type: 'triangle', freq: 280, to: 440, gain: 0.18 });
+        break;
+      case 'ui_close':
+        this.noise(out, t, 0.08, { type: 'bandpass', freq: 1500, to: 550, q: 1.4, gain: 0.32, a: 0.01 });
+        this.tone(out, t, 0.07, { type: 'triangle', freq: 410, to: 220, gain: 0.16 });
+        break;
+      case 'hotbar_scroll':
+        this.noise(out, t, 0.022, { freq: 2000 * p, q: 4.5, gain: 0.28, a: 0.002 });
+        this.tone(out, t, 0.035, { type: 'triangle', freq: 520 * p, to: 680 * p, gain: 0.16 });
+        break;
+      case 'chat_pop':
+        this.tone(out, t, 0.07, { type: 'sine', freq: 740 * p, to: 980 * p, gain: 0.16 });
+        this.tone(out, t + 0.045, 0.08, { type: 'sine', freq: 1180 * p, gain: 0.12 });
+        break;
+      case 'photo_shutter':
+        this.noise(out, t, 0.035, { freq: 3800, q: 3, gain: 0.45, a: 0.002 });
+        this.tone(out, t, 0.03, { type: 'square', freq: 1100, to: 480, gain: 0.14 });
+        this.noise(out, t + 0.045, 0.03, { freq: 3200, q: 3.5, gain: 0.3, a: 0.002 });
+        break;
+      case 'item_swap':
+        this.noise(out, t, 0.07, { freq: 1400 * p, to: 2400 * p, q: 1.2, gain: 0.25, a: 0.008 });
+        this.tone(out, t + 0.015, 0.06, { type: 'triangle', freq: 440 * p, to: 640 * p, gain: 0.18 });
+        break;
+      case 'tool_break':
+        this.tone(out, t, 0.14, { type: 'sawtooth', freq: 520, to: 140, gain: 0.4, lp: 1600 });
+        this.noise(out, t, 0.16, { freq: 2400, to: 700, q: 1.5, gain: 0.55 });
+        break;
+      case 'shield_block':
+        this.tone(out, t, 0.16, { type: 'triangle', freq: 260, to: 120, gain: 0.55 });
+        this.tone(out, t, 0.2, { freq: 760, gain: 0.22 });
+        this.noise(out, t, 0.07, { freq: 1500, q: 2, gain: 0.45 });
+        break;
+      case 'craft_open':
+        this.tone(out, t, 0.07, { type: 'triangle', freq: 340, to: 230, gain: 0.35 });
+        this.noise(out, t + 0.02, 0.06, { freq: 1300, q: 2, gain: 0.28 });
+        break;
+      case 'furnace_open':
+        this.tone(out, t, 0.09, { type: 'triangle', freq: 210, to: 140, gain: 0.4 });
+        this.noise(out, t + 0.02, 0.11, { freq: 1800, q: 1.5, gain: 0.22 });
+        break;
+      case 'anvil':
+        this.tone(out, t, 0.28, { type: 'triangle', freq: 920 * p, to: 880 * p, gain: 0.45 });
+        this.tone(out, t, 0.35, { freq: 1840 * p, gain: 0.28 });
+        this.noise(out, t, 0.04, { freq: 3500, q: 2, gain: 0.35 });
+        break;
+      case 'enchant':
+        [660, 880, 1175, 1568].forEach((f, i) => this.tone(out, t + i * 0.045, 0.28, { type: 'sine', freq: f * p, gain: 0.14 }));
         break;
       case 'pop':
         this.tone(out, t, 0.09, { freq: 520 * p, to: 1100 * p, gain: 0.5 });

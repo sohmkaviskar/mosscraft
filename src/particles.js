@@ -1,6 +1,7 @@
 // Lightweight CPU particles rendered as camera-facing quads from the block texture array.
 import { blocks, texId, SOLID, OPAQUE, isLeaves, B } from './blocks.js';
 import { lightRGB } from './renderer.js';
+import { PARTICLE_KEEP } from './options.js';
 
 const rnd = Math.random;
 const L = [1, 1, 1];
@@ -21,6 +22,9 @@ export class Particles {
   // generic textured particle (tex = full 16x16 layer name)
   spawn(tex, x, y, z, vx, vy, vz, life, size, o = {}) {
     if (this.list.length >= this.max) return null;
+    // Options > Particles: Decreased / Minimal create only some of the particles
+    const keep = PARTICLE_KEEP[this.game.settings.particles];
+    if (keep < 1 && rnd() > keep) return null;
     const lit = o.bright ? [1, 1, 1] : this._light(x, y, z);
     const p = {
       x, y, z, px: x, py: y, pz: z, vx, vy, vz, age: 0, life, size,

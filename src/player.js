@@ -2,8 +2,8 @@
 import { Living } from './entity.js';
 import { B, blocks, SH, SHAPE, SOLID, OPAQUE, FLUID, REPLACEABLE, WH, FACING_DX, FACING_DZ, getBoxes, isSapling, isLeaves } from './blocks.js';
 import { I, items, maxStack, getDrops, canHarvest, digSpeed, blockXp } from './items.js';
-import { ItemEntity, Arrow, PrimedTNT } from './mobs.js';
-import { clamp } from './math.js';
+import { ItemEntity, Arrow, PrimedTNT, BoatEntity } from './mobs.js';
+import { clamp, wrapAngle } from './math.js';
 
 const PI = Math.PI;
 const rnd = Math.random;
@@ -12,10 +12,14 @@ export class Inventory {
   constructor() {
     this.slots = new Array(36).fill(null); // 0-8 hotbar, 9-35 main
     this.armor = new Array(4).fill(null);
+    this.offhand = [null];
     this.selected = 0;
   }
   held() {
     return this.slots[this.selected];
+  }
+  offhandItem() {
+    return this.offhand[0];
   }
   // returns the number of items that did not fit
   add(stack) {
@@ -60,6 +64,7 @@ export class Inventory {
   clear() {
     this.slots.fill(null);
     this.armor.fill(null);
+    this.offhand[0] = null;
   }
   armorPoints() {
     let p = 0;
@@ -169,6 +174,31 @@ export class Player extends Living {
   hurt(amount, source = null) {
     if (this.creative || !this.alive || this.invul > 10) return false;
     const g = this.game;
+
+    if (this.blocking && source && source.x !== undefined) {
+      const dx = source.x - this.x, dz = source.z - this.z;
+      const dist = Math.hypot(dx, dz) || 1;
+      const fx = -Math.sin(this.yaw), fz = Math.cos(this.yaw);
+      const dot = (dx * fx + dz * fz) / dist;
+      if (dot > 0.25) {
+        const held = this.held(), off = this.inv.offhand[0];
+        const shieldSlot = (held && held.id === I.SHIELD) ? { arr: this.inv.slots, idx: this.inv.selected }
+          : (off && off.id === I.SHIELD) ? { arr: this.inv.offhand, idx: 0 } : null;
+        if (shieldSlot) {
+          const st = shieldSlot.arr[shieldSlot.idx];
+          if (++st.dmg >= items[st.id].dur) {
+            shieldSlot.arr[shieldSlot.idx] = null;
+            g.audio.play('break', this.x, this.y, this.z);
+          }
+        }
+        g.audio.play('anvil', this.x, this.y + 1, this.z, 0.7, 1.4);
+        if (source.vx !== undefined) {
+          source.vx += fx * 0.4;
+          source.vz += fz * 0.4;
+        }
+        return false;
+      }
+    }
     const env = source && source.type;
     if (!env || env === 'explosion') {
       // armour absorbs 4% per point for direct hits
@@ -206,7 +236,7 @@ export class Player extends Living {
       : t === 'explosion' ? `${name} blew up` : t === 'cactus' ? `${name} was pricked to death` : `${name} died`;
     this.deathTime = 1;
     // scatter the inventory
-    const all = [...this.inv.slots, ...this.inv.armor];
+    const all = [...this.inv.slots, ...this.inv.armor, ...this.inv.offhand];
     for (const s of all) {
       if (!s) continue;
       const e = g.entities.add(new ItemEntity(this.world, this.x, this.y + 1, this.z, s));
@@ -216,6 +246,7 @@ export class Player extends Living {
     this.inv.clear();
     this.xpLevel = 0; this.xpProgress = 0; this.xpTotal = 0;
     this.breaking = null; this.usingItem = 0;
+    if (this.riding) { this.riding.rider = null; this.riding = null; }
     g.ui.showDeath(this.deathMsg);
   }
   respawn() {
@@ -253,10 +284,14 @@ export class Player extends Living {
     }
     const active = input.active;
     let f = 0, s = 0;
-    const fwd = active && input.down('KeyW'), jump = active && input.down('Space'), sneak = active && input.down('ShiftLeft');
+    const fwd = active && input.action('forward'), jump = active && input.action('jump'), sneak = active && input.action('sneak');
     if (active) {
-      f = (fwd ? 1 : 0) - (input.down('KeyS') ? 1 : 0);
-      s = (input.down('KeyA') ? 1 : 0) - (input.down('KeyD') ? 1 : 0);
+      f = (fwd ? 1 : 0) - (input.action('back') ? 1 : 0);
+      s = (input.action('left') ? 1 : 0) - (input.action('right') ? 1 : 0);
+      if (input.moveAxes) {
+        if (Math.abs(input.moveAxes.f) > 0.1) f = input.moveAxes.f;
+        if (Math.abs(input.moveAxes.s) > 0.1) s = input.moveAxes.s;
+      }
     }
     // sprint: double-tap forward or hold the sprint key
     if (fwd && !this.wWasDown) {
@@ -264,7 +299,7 @@ export class Player extends Living {
       this.lastW = this.tickCount;
     }
     this.wWasDown = fwd;
-    if (active && (input.down('ControlLeft') || input.down('KeyR')) && f > 0) this.sprinting = true;
+    if (active && (input.down('ControlLeft') || input.action('sprint')) && f > 0) this.sprinting = true;
     if (this.sprinting && (f <= 0 || this.collidedH || sneak || this.usingItem > 0 || (this.food <= 6 && !this.creative))) this.sprinting = false;
     // creative flight: double-tap jump
     if (jump && !this.spaceWasDown) {
@@ -277,10 +312,49 @@ export class Player extends Living {
     this.sneaking = sneak && !this.flying;
     this.eyeH += ((this.sneaking ? 1.54 : 1.62) - this.eyeH) * 0.5;
 
+    if (this.riding) {
+      if (this.riding.dead || sneak) {
+        this.riding.rider = null;
+        this.riding = null;
+      } else {
+        const b = this.riding;
+        if (f !== 0) {
+          const sp = 0.065;
+          b.vx += -Math.sin(this.yaw) * f * sp;
+          b.vz += Math.cos(this.yaw) * f * sp;
+        }
+        b.yaw = this.yaw;
+        this.setPos(b.x, b.y + 0.35, b.z);
+        this.vx = b.vx; this.vy = b.vy; this.vz = b.vz;
+        this.fallDist = 0;
+      }
+    }
+    // Pressure plate check under feet (activates on step, deactivates on leave)
+    const pbx = Math.floor(this.x), pby = Math.floor(this.y), pbz = Math.floor(this.z);
+    const onPlate = w.getBlock(pbx, pby, pbz) === B.PRESSURE_PLATE;
+    if (this._platePos && (!onPlate || this._platePos.x !== pbx || this._platePos.y !== pby || this._platePos.z !== pbz)) {
+      w.updateRedstone(this._platePos.x, this._platePos.y, this._platePos.z, false);
+      this._platePos = null;
+    }
+    if (onPlate) {
+      if (!this._platePos) {
+        this._platePos = { x: pbx, y: pby, z: pbz };
+        w.updateRedstone(pbx, pby, pbz, true);
+        g.audio.play('click', pbx + 0.5, pby + 0.1, pbz + 0.5, 0.4, 0.8);
+      }
+    }
+
     f *= 0.98; s *= 0.98;
     if (this.sneaking) { f *= 0.3; s *= 0.3; }
     if (this.usingItem > 0) { f *= 0.2; s *= 0.2; }
     this.moveSpeed = 0.1 * (this.sprinting ? 1.3 : 1);
+    const px = Math.floor(this.x), py = Math.floor(this.y + 1), pz = Math.floor(this.z);
+    const seasonIdx = w.getSeason ? w.getSeason().index : 0;
+    const biomeAt = w.gen ? w.gen.biomeAt(px, pz) : 0;
+    const coldBiome = biomeAt === 5 || biomeAt === 6 || seasonIdx === 3; // SNOWY_TUNDRA=5, SNOWY_TAIGA=6, Winter=3
+    const exposed = w.isLoaded(px, pz) && (w.getLightRaw(px, py, pz) >> 4) >= 14;
+    this.exposedToStorm = !!(w.weather !== 'clear' && coldBiome && exposed && !this.flying && !this.creative);
+    if (this.exposedToStorm) this.moveSpeed *= 0.78;
     this.airSpeed = this.flying ? 0.05 * (this.sprinting ? 2 : 1) : this.sprinting ? 0.026 : 0.02;
 
     if (jump) {
@@ -412,7 +486,7 @@ export class Player extends Living {
     s.dmg = (s.dmg || 0) + n;
     if (s.dmg >= d.dur) {
       this.inv.slots[this.inv.selected] = null;
-      this.game.audio.play('break', this.x, this.y + 1, this.z, 0.8);
+      this.game.audio.play('tool_break', this.x, this.y + 1, this.z, 0.85);
     }
     this.game.ui.dirty = true;
   }
@@ -427,11 +501,18 @@ export class Player extends Living {
     const g = this.game, w = this.world;
     const id = w.getBlock(x, y, z), meta = w.getMeta(x, y, z);
     if (!id || blocks[id].hard < 0) return;
+    if (g.core && g.core.events) {
+      let cancelled = false;
+      g.core.events.emit('block:break', { x, y, z, id, meta, cancel: () => { cancelled = true; } });
+      if (cancelled) return;
+    }
     const tool = this.heldDef();
     g.audio.play('dig_' + blocks[id].sound, x + 0.5, y + 0.5, z + 0.5, 1);
     w.dropBlockEntity(x, y, z);
     w.setBlock(x, y, z, 0);
+    if (id === B.LEVER || id === B.STONE_BUTTON || id === B.PRESSURE_PLATE) w.updateRedstone(x, y, z, false);
     g.particles.blockBreak(x, y, z, id);
+    if (g.input && g.input.controller) g.input.controller.rumble(45, 0.25, 0.05);
     if (id === B.ICE && !this.creative) {
       const below = w.getBlock(x, y - 1, z);
       if (SOLID[below] || FLUID[below]) { w.setBlock(x, y, z, B.WATER, 0); w.schedule(x, y, z, 5); }
@@ -452,6 +533,7 @@ export class Player extends Living {
     if (crit) dmg *= 1.5;
     this.swingArm();
     if (e.hurt(dmg, this)) {
+      if (e.kind === 'mob' && g.journal) g.journal.recordMob(e.type, !e.alive);
       if (this.sprinting) { e.knockback(this.x, this.z, 0.5); this.sprinting = false; }
       if (crit) g.particles.crit(e.x, e.y, e.z, e.w, e.h);
       g.audio.play('attack', e.x, e.y + e.h / 2, e.z, 0.7, 0.9 + rnd() * 0.3);
@@ -474,7 +556,8 @@ export class Player extends Living {
       input.wheel = 0;
       g.ui.onSelect();
     }
-    if (input.pressed('KeyQ')) this.dropHeld(input.down('ControlLeft'));
+    if (input.actionPressed('drop')) this.dropHeld(input.down('ControlLeft'));
+    if (input.actionPressed('swapHands')) this.swapHands();
 
     // ---- attack / mine ----
     const clickL = input.takeClick(0);
@@ -510,11 +593,13 @@ export class Player extends Living {
     if (input.takeClick(1) && t && !t.entity) this.pickBlock(t.id);
 
     // ---- use / place ----
+    const held = this.held(), off = this.inv.offhand[0];
+    this.blocking = !!(((held && held.id === I.SHIELD) || (off && off.id === I.SHIELD)) && (input.mouse[2] || input.action('use')));
     const clickR = input.takeClick(2);
     if (this.usingItem > 0) {
       if (!input.mouse[2]) this._stopUsing(true);
       else this._usingTick();
-    } else if ((clickR || (input.mouse[2] && this.useDelay === 0))) {
+    } else if (!this.blocking && (clickR || (input.mouse[2] && this.useDelay === 0))) {
       this.useDelay = 4;
       this._use(t, clickR);
     }
@@ -604,6 +689,15 @@ export class Player extends Living {
     }
   }
 
+  swapHands() {
+    const tmp = this.inv.slots[this.inv.selected];
+    this.inv.slots[this.inv.selected] = this.inv.offhand[0];
+    this.inv.offhand[0] = tmp;
+    this.game.audio.playItem('item_swap', tmp ? items[tmp.id] : (this.inv.slots[this.inv.selected] ? items[this.inv.slots[this.inv.selected].id] : null), this.x, this.y + 1, this.z, 0.45);
+    this.game.ui.dirty = true;
+    this.game.ui.onSelect();
+  }
+
   _use(t, fresh) {
     const g = this.game, w = this.world;
     const s = this.held(), d = s ? items[s.id] : null;
@@ -614,6 +708,12 @@ export class Player extends Living {
     // 2. entity interaction
     if (t && t.entity) {
       const e = t.entity;
+      if (e.kind === 'boat' && fresh) {
+        if (this.riding === e) { e.rider = null; this.riding = null; }
+        else { this.riding = e; e.rider = this; }
+        this.swingArm();
+        return;
+      }
       if (d && d.tool === 'shears' && e.type === 'sheep' && !e.sheared) {
         e.sheared = true; e.woolTimer = 0;
         g.dropItem(e.x, e.y + 0.8, e.z, B.WOOL, 1 + ((rnd() * 3) | 0));
@@ -623,11 +723,17 @@ export class Player extends Living {
       }
       return;
     }
-    if (!s) return;
-    // 3. items used on blocks
+    // 3. items used on blocks (main hand, then off-hand fallback)
     if (t) {
-      if (this._useOnBlock(t, s, d)) { this.swingArm(); return; }
+      if (s && this._useOnBlock(t, s, d)) { this.swingArm(); return; }
+      const off = this.inv.offhand[0];
+      if (off && items[off.id] && this._useOnBlock(t, off, items[off.id])) {
+        if (off.count <= 0) this.inv.offhand[0] = null;
+        this.swingArm();
+        return;
+      }
     }
+    if (!s) return;
     // 4. items used in the air
     if (d.food) {
       if (this.food < 20 || d.always || this.creative) { this.usingItem = 1; this.useKind = 'eat'; }
@@ -646,7 +752,7 @@ export class Player extends Living {
       const cur = this.inv.armor[slot];
       this.inv.armor[slot] = s;
       this.inv.slots[this.inv.selected] = cur;
-      g.audio.play('place_cloth', this.x, this.y + 1, this.z, 0.6);
+      g.audio.playItem('item_equip', d, this.x, this.y + 1, this.z, 0.6);
       g.ui.dirty = true;
     }
   }
@@ -654,8 +760,21 @@ export class Player extends Living {
   _activate(t) {
     const g = this.game, w = this.world;
     switch (t.id) {
-      case B.CRAFTING_TABLE: g.ui.openContainer('crafting'); return true;
-      case B.FURNACE: case B.FURNACE_LIT: g.ui.openContainer('furnace', w.getBlockEntity(t.x, t.y, t.z, true)); return true;
+      case B.CRAFTING_TABLE:
+        g.audio.play('craft_open', t.x + 0.5, t.y + 0.5, t.z + 0.5, 0.55);
+        g.ui.openContainer('crafting');
+        return true;
+      case B.FURNACE: case B.FURNACE_LIT:
+        g.audio.play('furnace_open', t.x + 0.5, t.y + 0.5, t.z + 0.5, 0.55);
+        g.ui.openContainer('furnace', w.getBlockEntity(t.x, t.y, t.z, true));
+        return true;
+      case B.ANVIL:
+        g.audio.play('anvil', t.x + 0.5, t.y + 0.5, t.z + 0.5, 0.5);
+        g.ui.openContainer('crafting');
+        return true;
+      case B.ENCHANTING_TABLE:
+        g.audio.play('enchant', t.x + 0.5, t.y + 0.5, t.z + 0.5, 0.6);
+        return true;
       case B.CHEST:
         g.audio.play('chest', t.x + 0.5, t.y + 0.5, t.z + 0.5, 0.7);
         g.ui.openContainer('chest', w.getBlockEntity(t.x, t.y, t.z, true));
@@ -675,6 +794,25 @@ export class Player extends Living {
           g.ui.fade(true);
           g.chat('Sleeping... Respawn point set.');
         } else g.chat('You can only sleep at night. Respawn point set.');
+        return true;
+      }
+      case B.LEVER: {
+        const m = t.meta ^ 8;
+        w.setMeta(t.x, t.y, t.z, m);
+        w.updateRedstone(t.x, t.y, t.z, !!(m & 8));
+        g.audio.play('click', t.x + 0.5, t.y + 0.5, t.z + 0.5, 0.5, m & 8 ? 0.6 : 0.5);
+        return true;
+      }
+      case B.STONE_BUTTON: {
+        w.setMeta(t.x, t.y, t.z, t.meta | 8);
+        w.updateRedstone(t.x, t.y, t.z, true);
+        g.audio.play('click', t.x + 0.5, t.y + 0.5, t.z + 0.5, 0.5, 0.6);
+        setTimeout(() => {
+          if (w.getBlock(t.x, t.y, t.z) === B.STONE_BUTTON) {
+            w.setMeta(t.x, t.y, t.z, t.meta & ~8);
+            w.updateRedstone(t.x, t.y, t.z, false);
+          }
+        }, 800);
         return true;
       }
     }
@@ -716,6 +854,11 @@ export class Player extends Living {
     const g = this.game, w = this.world;
     const ax = t.x + t.nx, ay = t.y + t.ny, az = t.z + t.nz;
     switch (s.id) {
+      case I.BOAT: {
+        g.entities.add(new BoatEntity(w, ax + 0.5, ay + 0.1, az + 0.5, this.yaw));
+        this._consumeHeld();
+        return true;
+      }
       case I.FLINT_AND_STEEL:
         if (t.id === B.TNT) {
           w.setBlock(t.x, t.y, t.z, 0);
@@ -841,15 +984,24 @@ export class Player extends Living {
         break;
       case SH.SNOW:
         if (!OPAQUE[w.getBlock(x, y - 1, z)]) return false;
+        if (id === B.REPEATER) meta = dir & 3;
         break;
       case SH.CHEST:
         meta = (dir + 2) & 3;
         break;
       default:
-        if (d.front >= 0) meta = (dir + 2) & 3;
+        if (id === B.PISTON || id === B.STICKY_PISTON) {
+          // pitch < -0.95 looking up -> push down (4); pitch > 0.95 looking down -> push up (0); else horizontal (8 | dir)
+          meta = this.pitch < -0.95 ? 4 : this.pitch > 0.95 ? 0 : (8 | (dir & 3));
+        } else if (d.front >= 0) meta = (dir + 2) & 3;
         if (isLeaves(id)) meta = 1;
     }
     if (this._blocked(x, y, z, id, meta)) return false;
+    if (this.game.core && this.game.core.events) {
+      let cancelled = false;
+      this.game.core.events.emit('block:place', { x, y, z, id, meta, cancel: () => { cancelled = true; } });
+      if (cancelled) return false;
+    }
     w.setBlock(x, y, z, id, meta);
     if (d.gravity) w.schedule(x, y, z, 2);
     return this._placed(x, y, z, id);

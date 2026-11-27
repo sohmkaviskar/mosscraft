@@ -109,6 +109,8 @@ export class WorldGen {
     this.oH = 0; this.oBiome = 0; this.oMount = 0; this.oTemp = 0;
     this.pH = new Int16Array(PW * PW);
     this.pB = new Uint8Array(PW * PW);
+    this.temps = new Float32Array(CH * CH);
+    this.mounts = new Float32Array(CH * CH);
   }
 
   // Computes surface height + biome for a column. Results in this.oH / this.oBiome.
@@ -200,11 +202,10 @@ export class WorldGen {
   }
 
   generate(cx, cz) {
-    const blocks = new Uint8Array(CH * CH * WH);
+    const blocks = new Uint16Array(CH * CH * WH);
     const meta = new Uint8Array(CH * CH * WH);
-    const { pH, pB, seed } = this;
+    const { pH, pB, seed, temps, mounts } = this;
     const x0 = cx * CH, z0 = cz * CH;
-    const temps = new Float32Array(CH * CH), mounts = new Float32Array(CH * CH);
     for (let px = 0; px < PW; px++) for (let pz = 0; pz < PW; pz++) {
       const wx = x0 + px - PAD, wz = z0 + pz - PAD;
       pH[px * PW + pz] = this.column(wx, wz);
@@ -355,6 +356,60 @@ export class WorldGen {
         }
       }
     }
+    // ---- generated structures (deterministic per-chunk landmarks) ----------------
+    const sr = rand2(cx, cz, seed ^ 0x57ac);
+    if (sr < 0.035) {
+      const sx = 6 + (hash2(cx, cz, seed ^ 0x11) & 3);
+      const sz = 6 + (hash2(cx, cz, seed ^ 0x22) & 3);
+      const sh = H(sx, sz);
+      const sb = BI(sx, sz);
+      const put = (dx, dy, dz, id, m = 0) => {
+        const x = sx + dx, y = sh + dy, z = sz + dz;
+        if (x < 0 || x >= CH || z < 0 || z >= CH || y < 1 || y >= WH - 1) return;
+        const i = (x << 11) | (z << 7) | y;
+        blocks[i] = id;
+        meta[i] = m;
+      };
+      if (sh >= SEA + 1 && sh < WH - 12 && !this.isCave(x0 + sx, sh, z0 + sz, sh, false)) {
+        if (sb === BIOME.DESERT) {
+          // Desert Well
+          for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+            put(dx, 0, dz, B.SANDSTONE);
+            const edge = Math.abs(dx) === 2 || Math.abs(dz) === 2;
+            put(dx, 1, dz, edge ? B.SANDSTONE : B.WATER);
+            if (Math.abs(dx) <= 1 && Math.abs(dz) <= 1) put(dx, 4, dz, B.SANDSTONE_SLAB);
+          }
+          for (const [px, pz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+            put(px, 2, pz, B.SANDSTONE);
+            put(px, 3, pz, B.SANDSTONE);
+          }
+        } else if (sb === BIOME.PLAINS || sb === BIOME.FOREST || sb === BIOME.BIRCH_FOREST) {
+          // Mossy Stone Ruin
+          for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+            put(dx, 0, dz, ((dx + dz) & 1) ? B.MOSSY_COBBLESTONE : B.COBBLESTONE);
+            const wall = Math.abs(dx) === 2 || Math.abs(dz) === 2;
+            if (wall && !(dx === 0 && dz === 2)) {
+              const hWall = 2 + (hash2(cx + dx, cz + dz, seed) & 1);
+              for (let y = 1; y <= hWall; y++) put(dx, y, dz, ((dx * y + dz) & 3) === 0 ? B.MOSSY_STONE_BRICKS : B.STONE_BRICKS);
+            } else if (!wall) {
+              put(dx, 1, dz, B.AIR);
+              put(dx, 2, dz, B.AIR);
+            }
+          }
+          put(0, 1, 0, B.TORCH);
+        } else if (sb === BIOME.MOUNTAINS) {
+          // Mountain Watchtower
+          for (let y = 0; y <= 6; y++) {
+            for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+              const edge = Math.abs(dx) === 1 || Math.abs(dz) === 1;
+              if (y === 0 || y === 6 || edge) put(dx, y, dz, y === 6 && edge ? B.COBBLESTONE_SLAB : B.STONE_BRICKS);
+            }
+          }
+          put(0, 7, 0, B.TORCH);
+        }
+      }
+    }
+
     return { blocks, meta };
   }
 }

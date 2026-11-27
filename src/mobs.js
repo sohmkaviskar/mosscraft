@@ -221,7 +221,10 @@ export const MOBS = {
   sheep: { w: 0.9, h: 1.3, hp: 8, speed: 0.23, drops: [[I.MUTTON, 1, 2], [B.WOOL, 1, 1]], xp: 2, panic: 1.25 },
   chicken: { w: 0.4, h: 0.7, hp: 4, speed: 0.25, drops: [[I.CHICKEN, 1, 1], [I.FEATHER, 0, 2]], xp: 2, panic: 1.4 },
   zombie: { w: 0.6, h: 1.95, hp: 20, speed: 0.23, hostile: true, dmg: 3, drops: [[I.ROTTEN_FLESH, 0, 2]], burns: true, xp: 5 },
+  husk: { w: 0.6, h: 1.95, hp: 20, speed: 0.23, hostile: true, dmg: 3, drops: [[I.ROTTEN_FLESH, 0, 2]], burns: false, xp: 5 },
   skeleton: { w: 0.6, h: 1.99, hp: 20, speed: 0.25, hostile: true, dmg: 2, drops: [[I.BONE, 0, 2], [I.ARROW, 0, 2]], burns: true, xp: 5 },
+  stray: { w: 0.6, h: 1.99, hp: 20, speed: 0.25, hostile: true, dmg: 2, drops: [[I.BONE, 0, 2], [I.ARROW, 0, 2]], burns: true, xp: 5 },
+  slime: { w: 0.8, h: 0.8, hp: 16, speed: 0.2, hostile: true, dmg: 2, drops: [[I.SLIMEBALL, 1, 2]], xp: 3 },
   creeper: { w: 0.6, h: 1.7, hp: 20, speed: 0.25, hostile: true, drops: [[I.GUNPOWDER, 0, 2]], xp: 5 },
   spider: { w: 1.4, h: 0.9, hp: 16, speed: 0.3, hostile: true, dmg: 2, drops: [[I.STRING, 0, 2]], xp: 5, climbs: true },
 };
@@ -299,6 +302,20 @@ export class Mob extends Living {
     let d = wrapAngle(want - this.yaw);
     d = clamp(d, -0.5, 0.5);
     this.yaw += d;
+    // Avoid walking straight into lava or off steep cliffs
+    const ax = Math.floor(this.x - Math.sin(this.yaw) * 0.9);
+    const az = Math.floor(this.z + Math.cos(this.yaw) * 0.9);
+    const ay = Math.floor(this.y);
+    if (this.world.getBlock(ax, ay, az) === B.LAVA || this.world.getBlock(ax, ay - 1, az) === B.LAVA) {
+      this.yaw += 1.2;
+      this.moveForward = 0;
+      return;
+    }
+    if (!this.inWater && this.onGround && !SOLID[this.world.getBlock(ax, ay - 1, az)] && !SOLID[this.world.getBlock(ax, ay - 2, az)] && !SOLID[this.world.getBlock(ax, ay - 3, az)]) {
+      this.yaw += 1.4;
+      this.moveForward = 0;
+      return;
+    }
     const s = this.def.speed * speed;
     this.moveSpeed = s;
     this.moveForward = s;
@@ -365,7 +382,7 @@ export class Mob extends Living {
         this.state = 'chase';
         const dist = Math.sqrt(pd2);
         this._lookAt(p.x, p.y + p.eyeHeight(), p.z);
-        if (this.type === 'skeleton') {
+        if (this.type === 'skeleton' || this.type === 'stray') {
           if (dist > 9 || !this._canSee(p)) this._moveTo(p.x, p.z, 1);
           else if (dist < 5) { this._moveTo(this.x * 2 - p.x, this.z * 2 - p.z, 0.8); }
           else this.yaw += clamp(wrapAngle(this.headYaw - this.yaw), -0.3, 0.3);
@@ -390,7 +407,7 @@ export class Mob extends Living {
           if (this.fuse === 1) game.audio.play('fuse', this.x, this.y, this.z, 1, 0.6);
           if (this.fuse >= 30) {
             this.dead = true;
-            w.explode(this.x, this.y + 0.8, this.z, 3, this);
+            w.explode(this.x, this.y + 0.8, this.z, this.charged ? 6 : 3, this);
             return;
           }
         } else {
@@ -466,6 +483,40 @@ export class Mob extends Living {
 }
 
 // ---- manager -------------------------------------------------------------------------------------
+export class BoatEntity extends Entity {
+  constructor(world, x, y, z, yaw = 0) {
+    super(world, x, y, z);
+    this.kind = 'boat';
+    this.w = 1.35; this.h = 0.56;
+    this.yaw = this.pyaw = yaw;
+    this.rider = null;
+    this.hp = 4;
+  }
+  hurt(amount, source) {
+    this.hp -= (source && source.creative) ? 99 : Math.max(1, amount);
+    if (this.hp <= 0 && !this.dead) {
+      this.dead = true;
+      if (this.rider) { this.rider.riding = null; this.rider = null; }
+      if (source && source.game && !source.creative) source.game.dropItem(this.x, this.y + 0.3, this.z, I.BOAT, 1);
+    }
+    return true;
+  }
+  tick(game) {
+    this.savePrev();
+    this.age++;
+    const inW = FLUID[this.world.getBlock(Math.floor(this.x), Math.floor(this.y + 0.15), Math.floor(this.z))] === 1;
+    if (inW) {
+      this.vy = Math.min(0.08, this.vy + 0.035);
+      this.vx *= 0.9; this.vz *= 0.9;
+    } else {
+      this.vy -= 0.04;
+      this.vx *= 0.8; this.vz *= 0.8;
+    }
+    this.move(this.vx, this.vy, this.vz);
+    if (this.onGround && !inW) this.vy = 0;
+  }
+}
+
 export class EntityManager {
   constructor(game) {
     this.game = game;
@@ -484,7 +535,9 @@ export class EntityManager {
   spawnMob(type, x, y, z) {
     const m = new Mob(this.game.world, type, x, y, z);
     m.game = this.game;
-    return this.add(m);
+    const out = this.add(m);
+    if (this.game.core && this.game.core.events) this.game.core.events.emit('mob:spawn', { type, x, y, z });
+    return out;
   }
   tick() {
     const game = this.game, list = this.list, p = game.player;
@@ -496,7 +549,15 @@ export class EntityManager {
       }
       e.tick(game);
     }
-    for (let i = list.length - 1; i >= 0; i--) if (list[i].dead) list.splice(i, 1);
+    for (let i = list.length - 1; i >= 0; i--) {
+      const e = list[i];
+      if (e.dead) {
+        if (e.kind === 'mob' && game.core && game.core.events) {
+          game.core.events.emit('mob:death', { type: e.type, x: e.x, y: e.y, z: e.z });
+        }
+        list.splice(i, 1);
+      }
+    }
     this._spawning();
   }
 
@@ -525,8 +586,12 @@ export class EntityManager {
         if (y < 0 || w.getLight(x, y, z) > 7) continue;
         if ((w.getLightRaw(x, y, z) & 15) > 3) continue;
         const k = rnd();
-        const type = k < 0.4 ? 'zombie' : k < 0.65 ? 'skeleton' : k < 0.85 ? 'creeper' : 'spider';
-        const n = type === 'zombie' ? ri(1, 3) : type === 'skeleton' ? ri(1, 2) : 1;
+        const biome = w.gen.biomeAt(x, z);
+        let type = k < 0.4 ? 'zombie' : k < 0.65 ? 'skeleton' : k < 0.85 ? 'creeper' : 'spider';
+        if (type === 'zombie' && biome === BIOME.DESERT) type = 'husk';
+        else if (type === 'skeleton' && (biome === BIOME.SNOWY_TUNDRA || biome === BIOME.SNOWY_TAIGA)) type = 'stray';
+        else if (k > 0.88 && biome === BIOME.SWAMP) type = 'slime';
+        const n = (type === 'zombie' || type === 'husk') ? ri(1, 3) : (type === 'skeleton' || type === 'stray') ? ri(1, 2) : 1;
         for (let i = 0; i < n; i++) {
           const sx = x + ri(-2, 2), sz = z + ri(-2, 2), sy = this._findSpot(sx, y, sz);
           if (sy >= 0 && w.getLight(sx, sy, sz) <= 7) this.spawnMob(type, sx + 0.5, sy, sz + 0.5);
@@ -579,7 +644,12 @@ export class EntityManager {
       const x = lerp(e.px, e.x, alpha) - cam.x, y = lerp(e.py, e.y, alpha) - cam.y, z = lerp(e.pz, e.z, alpha) - cam.z;
       if (x * x + y * y + z * z > maxD2) continue;
       if (!r.frustum.box(x - 1.5, y - 0.5, z - 1.5, x + 1.5, y + 2.5, z + 1.5)) continue;
-      const raw = w.getLightRaw(Math.floor(e.x), Math.floor(e.y + e.h * 0.6), Math.floor(e.z));
+      let raw = w.getLightRaw(Math.floor(e.x), Math.floor(e.y + e.h * 0.6), Math.floor(e.z));
+      const heldEmit = (r.env && r.env.heldLight ? Math.round(r.env.heldLight * 15) : 0);
+      if (heldEmit > 0) {
+        const dyn = Math.max(0, heldEmit - Math.floor(Math.abs(x) + Math.abs(y) + Math.abs(z)));
+        raw = (raw & 0xf0) | Math.max(raw & 15, dyn);
+      }
       m4.identity(m);
       m4.translate(m, m, x, y, z);
       switch (e.kind) {
@@ -613,6 +683,13 @@ export class EntityManager {
           m4.rotX(m, m, -lerp(e.ppitch, e.pitch, alpha));
           m4.scale(m, m, 0.9, 0.9, 0.9);
           models.draw('arrow', m, {}, lightRGB(raw, r.sun, r.settings.gamma, this.light));
+          break;
+        }
+        case 'boat': {
+          m4.rotY(m, m, -lerpAngle(e.pyaw, e.yaw, alpha));
+          m4.translate(m, m, 0, 0.25, 0);
+          m4.scale(m, m, 1.3, 0.45, 1.6);
+          r.drawBlock(B.PLANKS, 0, m, raw);
           break;
         }
         case 'mob': {

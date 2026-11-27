@@ -47,8 +47,19 @@ export class Chunk {
     this.modified = false;
     this.mesh = null;
     this.meshedVer = -1;
+    // Lazy column heightmap (255 = uncomputed/dirty, since WH = 128)
+    this.hmap = new Uint8Array(256).fill(255);
   }
 }
+
+export const SEASON_NAMES = ['Spring', 'Summer', 'Autumn', 'Winter'];
+export const SEASON_TINTS = [
+  [0.96, 1.05, 0.94], // Spring
+  [1.04, 1.01, 0.90], // Summer
+  [1.13, 0.89, 0.72], // Autumn
+  [0.88, 0.95, 1.08], // Winter
+];
+export const SEASON_CROP_RATES = [1.4, 1.0, 0.8, 0.45];
 
 export class World {
   constructor(seed, host, opts = {}) {
@@ -60,6 +71,9 @@ export class World {
     this.renderDist = opts.renderDist ?? 8;
     this.time = opts.time ?? 0;
     this.dayTime = opts.dayTime ?? 1000;
+    this.weather = opts.weather || 'clear';
+    this.weatherTimer = 6000 + ((Math.random() * 12000) | 0);
+    this.seasonOverride = opts.seasonOverride ?? -1;
     this.blockEntities = new Map();
     this.sched = new Map();
     this.savedChunks = opts.savedChunks ?? new Set();
@@ -75,7 +89,11 @@ export class World {
     this.offsets = [];
     this.pcx = 1e9; this.pcz = 1e9;
     this.rand = Math.random;
-    this._pb = new Uint8Array(PSIZE); this._pm = new Uint8Array(PSIZE); this._pl = new Uint8Array(PSIZE);
+    this._pb = new Uint16Array(PSIZE); this._pm = new Uint8Array(PSIZE); this._pl = new Uint8Array(PSIZE);
+    this._ngrid = new Array(9);
+    this._qs = []; this._qb = [];
+    this._streamDirty = true; this._urgentDirty = false;
+    this._lastPcx = 1e9; this._lastPcz = 1e9;
     this.stats = { meshed: 0, generated: 0 };
     this.frozen = false;
     this._local = false;
@@ -138,6 +156,43 @@ export class World {
     }
   }
 
+  getSeason() {
+    const day = Math.floor(this.time / 24000);
+    if (this.seasonsEnabled === false) {
+      return { index: 0, day: day + 1, name: SEASON_NAMES[0], tint: [1, 1, 1], cropRate: 1.0 };
+    }
+    const index = this.seasonOverride >= 0 ? (this.seasonOverride & 3) : (Math.floor(day / 3) & 3);
+    return {
+      index,
+      day: day + 1,
+      name: SEASON_NAMES[index],
+      tint: SEASON_TINTS[index],
+      cropRate: SEASON_CROP_RATES[index],
+    };
+  }
+  strikeLightning(x, z) {
+    if (!this.isLoaded(x, z)) return false;
+    const y = this.topSolidY(x, z);
+    if (y <= 1) return false;
+    const hitId = this.getBlock(x, y, z);
+    if (this.getBlock(x, y + 1, z) === 0 && (blocks[hitId]?.flammable || Math.random() < 0.35)) {
+      this.setBlock(x, y + 1, z, B.FIRE, 0);
+      this.schedule(x, y + 1, z, 20);
+    }
+    this.host.sound('explode', x + 0.5, y + 2, z + 0.5, 2.5, 0.55 + Math.random() * 0.2);
+    if (this.host.entities && this.host.entities.list) {
+      for (const e of this.host.entities.list) {
+        const d2 = (e.x - x) ** 2 + (e.z - z) ** 2;
+        if (d2 < 25) {
+          if (e.type === 'creeper') e.charged = true;
+          if (typeof e.hurt === 'function') e.hurt(5, { type: 'lightning', x, z });
+        }
+      }
+    }
+    if (this.host.events) this.host.events.emit('weather:lightning', { x, y: y + 1, z });
+    return true;
+  }
+
   dispose() {
     for (const w of this.workers) w.terminate();
     this.workers.length = 0;
@@ -155,6 +210,7 @@ export class World {
     }
     o.sort((a, b) => a[2] - b[2]);
     this.offsets = o;
+    this._streamDirty = true;
   }
 
   // ---- chunk access -----------------------------------------------------------
@@ -204,10 +260,18 @@ export class World {
     return this.skyDarken() < 4;
   }
   topSolidY(x, z) {
-    for (let y = WH - 1; y > 0; y--) {
-      const id = this.getBlock(x, y, z);
-      if (SOLID[id] || FLUID[id]) return y;
+    const c = this.chunkAt(x >> 4, z >> 4);
+    if (!c) return 0;
+    const lx = x & 15, lz = z & 15;
+    const hi = (lx << 4) | lz;
+    let y = c.hmap[hi];
+    if (y !== 255) return y;
+    const base = (lx << 11) | (lz << 7);
+    for (y = WH - 1; y > 0; y--) {
+      const id = c.blocks[base | y];
+      if (SOLID[id] || FLUID[id]) { c.hmap[hi] = y; return y; }
     }
+    c.hmap[hi] = 0;
     return 0;
   }
   canSeeSky(x, y, z) {
@@ -216,6 +280,8 @@ export class World {
 
   _markDirty(c, lx, lz, level) {
     if (c.dirty < level) c.dirty = level;
+    this._streamDirty = true;
+    if (level >= 2) this._urgentDirty = true;
     c.ver++;
     const x0 = lx === 0 ? -1 : lx === 15 ? 1 : 0, z0 = lz === 0 ? -1 : lz === 15 ? 1 : 0;
     if (x0) this._dirtyN(c.cx + x0, c.cz, level);
@@ -226,6 +292,8 @@ export class World {
     const n = this.chunks.get(ckey(cx, cz));
     if (n) {
       if (n.dirty < level) n.dirty = level;
+      this._streamDirty = true;
+      if (level >= 2) this._urgentDirty = true;
       n.ver++;
     }
   }
@@ -243,6 +311,7 @@ export class World {
     c.modified = true;
     this._markDirty(c, x & 15, z & 15, 2);
     if (old !== id) {
+      c.hmap[((x & 15) << 4) | (z & 15)] = 255;
       if (HAS_BE(old) && !HAS_BE(id)) this.blockEntities.delete(bkey(x, y, z));
       this._relight(x, y, z, old, id);
       if ((isLog(old) || isLeaves(old)) && !isLog(id)) this._flagLeaves(x, y, z);
@@ -357,7 +426,8 @@ export class World {
   }
   // connect a freshly inserted chunk's light with its neighbours
   _stitch(c) {
-    const qs = [], qb = [];
+    const qs = this._qs, qb = this._qb;
+    qs.length = 0; qb.length = 0;
     const x0 = c.cx * 16, z0 = c.cz * 16;
     for (let d = 0; d < 4; d++) {
       const n = this.chunks.get(ckey(c.cx + (d === 0 ? 1 : d === 1 ? -1 : 0), c.cz + (d === 2 ? 1 : d === 3 ? -1 : 0)));
@@ -380,6 +450,7 @@ export class World {
       }
     }
     this._lightDirty = 1;
+    this._streamDirty = true;
     if (qb.length) { this._lq = qb; this._spread(0); }
     if (qs.length) { this._lq = qs; this._spread(1); }
     this._lq = [];
@@ -389,6 +460,7 @@ export class World {
   _onWorker(w, m) {
     this.idle.push(w);
     if (m.gen !== this.genId) return;
+    this._streamDirty = true;
     if (m.type === 'gen') {
       const k = ckey(m.cx, m.cz);
       this.pending.delete(k);
@@ -416,22 +488,36 @@ export class World {
     return true;
   }
   _buildPadded(c, pb, pm, pl) {
-    for (let px = 0; px < PW; px++) for (let pz = 0; pz < PW; pz++) {
-      const x = px - 1, z = pz - 1;
-      const ch = x >= 0 && x < 16 && z >= 0 && z < 16 ? c : this.chunks.get(ckey(c.cx + (x >> 4), c.cz + (z >> 4)));
-      const dst = (px * PW + pz) * PH + 1;
-      pb[dst - 1] = B.BEDROCK;
-      pl[dst + WH] = 0xf0;
-      pb[dst + WH] = 0;
-      if (!ch) {
-        pb.fill(0, dst, dst + WH);
-        pl.fill(0xf0, dst, dst + WH);
-        continue;
+    // Cache the 3x3 chunk neighbourhood once (9 Map lookups instead of 324)
+    const ng = this._ngrid;
+    const ccx = c.cx, ccz = c.cz;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        ng[(dx + 1) * 3 + (dz + 1)] = (dx === 0 && dz === 0) ? c : this.chunks.get(ckey(ccx + dx, ccz + dz));
       }
-      const src = ((x & 15) << 11) | ((z & 15) << 7);
-      pb.set(ch.blocks.subarray(src, src + WH), dst);
-      pm.set(ch.meta.subarray(src, src + WH), dst);
-      pl.set(ch.light.subarray(src, src + WH), dst);
+    }
+    for (let px = 0; px < PW; px++) {
+      const x = px - 1;
+      const gcx = x < 0 ? 0 : x >= 16 ? 2 : 1;
+      const lxOff = (x & 15) << 11;
+      for (let pz = 0; pz < PW; pz++) {
+        const z = pz - 1;
+        const gcz = z < 0 ? 0 : z >= 16 ? 2 : 1;
+        const ch = ng[gcx * 3 + gcz];
+        const dst = (px * PW + pz) * PH + 1;
+        pb[dst - 1] = B.BEDROCK;
+        pl[dst + WH] = 0xf0;
+        pb[dst + WH] = 0;
+        if (!ch) {
+          pb.fill(0, dst, dst + WH);
+          pl.fill(0xf0, dst, dst + WH);
+          continue;
+        }
+        const src = lxOff | ((z & 15) << 7);
+        pb.set(ch.blocks.subarray(src, src + WH), dst);
+        pm.set(ch.meta.subarray(src, src + WH), dst);
+        pl.set(ch.light.subarray(src, src + WH), dst);
+      }
     }
   }
   _meshSync(c) {
@@ -446,6 +532,10 @@ export class World {
   update(px, pz, budget = 7) {
     const pcx = Math.floor(px) >> 4, pcz = Math.floor(pz) >> 4;
     this.pcx = pcx; this.pcz = pcz;
+    if (pcx !== this._lastPcx || pcz !== this._lastPcz) {
+      this._lastPcx = pcx; this._lastPcz = pcz;
+      this._streamDirty = true;
+    }
     const R = this.renderDist;
     if (this._local) this._runLocal(budget);
     else if (!this._workerOk && this._firstJob && performance.now() - this._firstJob > 6000) {
@@ -453,21 +543,26 @@ export class World {
       this._useLocal();
     }
     // urgent (player-visible) remeshes run synchronously, nearest first
-    let sync = 0;
-    for (const [ox, oz, d] of this.offsets) {
-      if (d > 9) break;
-      const c = this.chunks.get(ckey(pcx + ox, pcz + oz));
-      if (c && c.dirty === 2 && c.mesh && this._neighborsLoaded(c.cx, c.cz)) {
-        this._meshSync(c);
-        if (++sync >= 3) break;
-      }
-    }
-    if (this.idle.length) {
+    if (this._urgentDirty) {
+      let sync = 0;
       for (const [ox, oz, d] of this.offsets) {
-        if (!this.idle.length) break;
+        if (d > 9) break;
+        const c = this.chunks.get(ckey(pcx + ox, pcz + oz));
+        if (c && c.dirty === 2 && c.mesh && this._neighborsLoaded(c.cx, c.cz)) {
+          this._meshSync(c);
+          if (++sync >= 3) break;
+        }
+      }
+      if (sync === 0) this._urgentDirty = false;
+    }
+    if (this._streamDirty && this.idle.length) {
+      let busy = false;
+      for (const [ox, oz, d] of this.offsets) {
+        if (!this.idle.length) { busy = true; break; }
         const cx = pcx + ox, cz = pcz + oz, k = ckey(cx, cz);
         const c = this.chunks.get(k);
         if (!c) {
+          busy = true;
           if (this.pending.has(k)) continue;
           this.pending.add(k);
           if (!this._firstJob) this._firstJob = performance.now();
@@ -481,14 +576,18 @@ export class World {
             });
           } else w.postMessage({ type: 'gen', cx, cz, gen: this.genId });
         } else if (c.dirty && !c.meshing && d <= (R + 0.5) * (R + 0.5) && this._neighborsLoaded(cx, cz)) {
-          const pb = new Uint8Array(PSIZE), pm = new Uint8Array(PSIZE), pl = new Uint8Array(PSIZE);
+          busy = true;
+          const pb = new Uint16Array(PSIZE), pm = new Uint8Array(PSIZE), pl = new Uint8Array(PSIZE);
           this._buildPadded(c, pb, pm, pl);
           c.meshing = true;
           if (c.dirty === 2) c.dirty = 1;
           const w = this.idle.pop();
           w.postMessage({ type: 'mesh', cx, cz, gen: this.genId, ver: c.ver, pb, pm, pl }, [pb.buffer, pm.buffer, pl.buffer]);
+        } else if (c.dirty || c.meshing) {
+          busy = true;
         }
       }
+      if (!busy && !this.pending.size) this._streamDirty = false;
     }
     // unload far chunks (a few per frame)
     if ((this._unloadTick = (this._unloadTick || 0) + 1) % 30 === 0) {
@@ -870,7 +969,8 @@ export class World {
       case B.WHEAT:
         if ((meta & 7) < 7 && this.getLight(x, y + 1, z) >= 9) {
           const wet = this.getMeta(x, y - 1, z) > 0;
-          if (Math.random() < (wet ? 0.33 : 0.12)) this.setMeta(x, y, z, meta + 1);
+          const rate = this.getSeason().cropRate;
+          if (Math.random() < (wet ? 0.33 : 0.12) * rate) this.setMeta(x, y, z, meta + 1);
         }
         break;
       case B.FARMLAND: {
@@ -942,6 +1042,85 @@ export class World {
       else if (b === 0) this.setBlock(x + dx, y + dy, z + dz, TREE_LEAVES[type]);
     }
     return true;
+  }
+  updateRedstone(sx, sy, sz, powered) {
+    const q = [[sx, sy, sz, 0, -1]];
+    const seen = new Set([bkey(sx, sy, sz)]);
+    while (q.length) {
+      const [x, y, z, dist, onlyDir] = q.shift();
+      if (dist > 12) continue;
+      for (let d = 0; d < 6; d++) {
+        if (onlyDir >= 0 && d !== onlyDir) continue;
+        const nx = x + DX[d], ny = y + DY[d], nz = z + DZ[d];
+        const b = this.getBlock(nx, ny, nz);
+        if (b === B.REDSTONE_LAMP && powered) this.setBlock(nx, ny, nz, B.REDSTONE_LAMP_ON);
+        else if (b === B.REDSTONE_LAMP_ON && !powered) this.setBlock(nx, ny, nz, B.REDSTONE_LAMP);
+        else if (b === B.TNT && powered) { this.setBlock(nx, ny, nz, 0); this.host.spawnTNT(nx, ny, nz, 80); }
+        else if (b === B.DOOR) {
+          const by = this.getMeta(nx, ny, nz) & 8 ? ny - 1 : ny;
+          const m = this.getMeta(nx, by, nz);
+          const next = powered ? (m | 4) : (m & ~4);
+          if (next !== m) {
+            this.setBlock(nx, by, nz, B.DOOR, next & 7, 0);
+            this.setBlock(nx, by + 1, nz, B.DOOR, (next & 7) | 8, 0);
+          }
+        } else if (b === B.REPEATER) {
+          const k = bkey(nx, ny, nz);
+          if (!seen.has(k)) {
+            seen.add(k);
+            const m = this.getMeta(nx, ny, nz);
+            const dir = m & 3;
+            this.setMeta(nx, ny, nz, powered ? (dir | 4) : dir, false);
+            // Map horizontal facing dir (0:+Z, 1:-X, 2:-Z, 3:+X) to DX/DY/DZ index (0:+X, 1:-X, 4:+Z, 5:-Z)
+            const frontDir = dir === 3 ? 0 : dir === 1 ? 1 : dir === 0 ? 4 : 5;
+            q.push([nx, ny, nz, 0, frontDir]);
+          }
+        } else if (b === B.PISTON || b === B.STICKY_PISTON) {
+          const pm = this.getMeta(nx, ny, nz);
+          const pdy = (pm & 4) ? -1 : (pm & 8) ? 0 : 1;
+          const pdx = pdy !== 0 ? 0 : (pm & 3) === 3 ? 1 : (pm & 3) === 1 ? -1 : 0;
+          const pdz = pdy !== 0 ? 0 : (pm & 3) === 0 ? 1 : (pm & 3) === 2 ? -1 : 0;
+          const headX = nx + pdx, headY = ny + pdy, headZ = nz + pdz;
+          if (powered) {
+            const blocksToPush = [];
+            let canPush = true, foundSpace = false;
+            for (let i = 1; i <= 12; i++) {
+              const bx = nx + pdx * i, by = ny + pdy * i, bz = nz + pdz * i;
+              const blk = this.getBlock(bx, by, bz);
+              if (blk === 0 || !SOLID[blk]) { foundSpace = true; break; }
+              if (blk === B.BEDROCK || blk === B.OBSIDIAN || blk === B.CHEST || blk === B.FURNACE || blk === B.PISTON_HEAD) { canPush = false; break; }
+              blocksToPush.push({ x: bx, y: by, z: bz, id: blk, meta: this.getMeta(bx, by, bz) });
+            }
+            if (canPush && foundSpace && this.getBlock(headX, headY, headZ) !== B.PISTON_HEAD) {
+              for (let i = blocksToPush.length - 1; i >= 0; i--) {
+                const bp = blocksToPush[i];
+                this.setBlock(bp.x + pdx, bp.y + pdy, bp.z + pdz, bp.id, bp.meta);
+              }
+              this.setBlock(headX, headY, headZ, B.PISTON_HEAD, pm);
+              this.host.sound('click', nx, ny, nz, 0.8, 1.2);
+            }
+          } else if (this.getBlock(headX, headY, headZ) === B.PISTON_HEAD) {
+            if (b === B.STICKY_PISTON) {
+              const pullX = nx + pdx * 2, pullY = ny + pdy * 2, pullZ = nz + pdz * 2;
+              const pullId = this.getBlock(pullX, pullY, pullZ);
+              if (pullId !== 0 && SOLID[pullId] && pullId !== B.BEDROCK && pullId !== B.OBSIDIAN) {
+                const pullMeta = this.getMeta(pullX, pullY, pullZ);
+                this.setBlock(pullX, pullY, pullZ, 0);
+                this.setBlock(headX, headY, headZ, pullId, pullMeta);
+              } else this.setBlock(headX, headY, headZ, 0);
+            } else this.setBlock(headX, headY, headZ, 0);
+            this.host.sound('click', nx, ny, nz, 0.7, 0.8);
+          }
+        } else if (b === B.REDSTONE_WIRE) {
+          const k = bkey(nx, ny, nz);
+          if (!seen.has(k)) {
+            seen.add(k);
+            this.setMeta(nx, ny, nz, powered ? 15 : 0, false);
+            q.push([nx, ny, nz, dist + 1, -1]);
+          }
+        }
+      }
+    }
   }
   _tickFurnace(be) {
     const [inp, fuel, out] = be.items;
