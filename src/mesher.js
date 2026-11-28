@@ -44,6 +44,15 @@ const FC = [
 ];
 const FN = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 const NOFF = FN.map(([x, y, z]) => x * SX + z * SZ + y);
+// [top, right, bottom, left] neighbour face indices in NOFF for each face's (u, v) plane
+const CTM_NB = [
+  [2, 5, 3, 4],
+  [2, 4, 3, 5],
+  [5, 0, 4, 1],
+  [5, 0, 4, 1],
+  [2, 0, 3, 1],
+  [2, 1, 3, 0],
+];
 export const FACE_SHADE = [0.6, 0.6, 1.0, 0.5, 0.8, 0.8];
 const AOF = [0.4, 0.6, 0.8, 1.0];
 const STRIDE = [SX, 1, SZ];
@@ -74,8 +83,8 @@ function vert(buf, x, y, z, layer, u, v, sky, blk, r, g, b, fl) {
   u8[o + 12] = r; u8[o + 13] = g; u8[o + 14] = b; u8[o + 15] = fl;
   buf.n++;
 }
-const P = (v) => Math.round((v + 1) * 256);
-const UV = (v) => Math.round(v * 128);
+const P = (v) => (v * 256 + 256.5) | 0;
+const UV = (v) => (v * 128 + 0.5) | 0;
 
 // Arbitrary quad from 4 corner positions (block units, chunk-local), flat light.
 function quad(buf, layer, p, uv, light, shade, tint, fl, twoSided) {
@@ -85,8 +94,24 @@ function quad(buf, layer, p, uv, light, shade, tint, fl, twoSided) {
   if (twoSided) for (let i = 3; i >= 0; i--) vert(buf, P(p[i * 3]), P(p[i * 3 + 1]), P(p[i * 3 + 2]), layer, UV(uv[i * 2]), UV(uv[i * 2 + 1]), sky, blk, r, g, b, fl);
 }
 
+function smoothQuad(buf, layer, p, uv, sky, blk, shade, ao, tint, fl) {
+  const r = ((tint >> 16) & 255) * shade, g = ((tint >> 8) & 255) * shade, b = (tint & 255) * shade;
+  for (let i = 0; i < 4; i++) {
+    const a = AOF[ao[i]];
+    vert(buf, P(p[i * 3]), P(p[i * 3 + 1]), P(p[i * 3 + 2]), layer, UV(uv[i * 2]), UV(uv[i * 2 + 1]), sky[i], blk[i], r * a, g * a, b * a, fl);
+  }
+}
+
 const maxLight = (a, b) => Math.max(a & 0xf0, b & 0xf0) | Math.max(a & 15, b & 15);
 const qp = new Float32Array(12), quv = new Float32Array(8);
+const QUNIT_UV = new Float32Array([0, 1, 1, 1, 1, 0, 0, 0]);
+const setQp = (x0, y0, z0, x1, y1, z1, x2, y2, z2, x3, y3, z3) => {
+  qp[0] = x0; qp[1] = y0; qp[2] = z0; qp[3] = x1; qp[4] = y1; qp[5] = z1;
+  qp[6] = x2; qp[7] = y2; qp[8] = z2; qp[9] = x3; qp[10] = y3; qp[11] = z3;
+};
+const setQuv = (u0, v0, u1, v1, u2, v2, u3, v3) => {
+  quv[0] = u0; quv[1] = v0; quv[2] = u1; quv[3] = v1; quv[4] = u2; quv[5] = v2; quv[6] = u3; quv[7] = v3;
+};
 
 // Axis-aligned box inside a block. layers: 6 texture layers; mask: bit per face to emit.
 // Faces on the block boundary are culled against opaque neighbours and lit by the neighbour cell.
@@ -96,11 +121,12 @@ function box(buf, idx, bx, by, bz, x0, y0, z0, x1, y1, z1, layers, mask, tint, f
     if (!(mask & (1 << f))) continue;
     let light = own;
     const onEdge = f === 0 ? x1 >= 1 : f === 1 ? x0 <= 0 : f === 2 ? y1 >= 1 : f === 3 ? y0 <= 0 : f === 4 ? z1 >= 1 : z0 <= 0;
-    const nid = pb[idx + NOFF[f]];
+    const fi = idx + NOFF[f];
+    const nid = pb[fi];
     if (onEdge) {
       if (OPAQUE[nid] || nid === cullId) continue;
-      light = pl[idx + NOFF[f]];
-    } else if (!OPAQUE[nid]) light = maxLight(own, pl[idx + NOFF[f]]);
+      light = pl[fi];
+    } else if (!OPAQUE[nid]) light = maxLight(own, pl[fi]);
     const c = FC[f];
     for (let v = 0; v < 4; v++) {
       const x = c[v][0] ? x1 : x0, y = c[v][1] ? y1 : y0, z = c[v][2] ? z1 : z0;
@@ -115,7 +141,24 @@ function box(buf, idx, bx, by, bz, x0, y0, z0, x1, y1, z1, layers, mask, tint, f
       else { u = 1 - x; w = 1 - y; }
       quv[v * 2] = u; quv[v * 2 + 1] = w;
     }
-    quad(buf, layers[f], qp, quv, light, FACE_SHADE[f], tint, fl, false);
+    // Calculate per-corner smooth light & AO for upward faces (snow layer, slabs, etc.) or when exposed on an edge
+    if (f === 2 || onEdge) {
+      const l0 = light;
+      const k0 = f * 12;
+      for (let v = 0; v < 4; v++) {
+        const k = k0 + v * 3;
+        const i1 = fi + AO[k], i2 = fi + AO[k + 1], i3 = fi + AO[k + 2];
+        const o1 = OPAQUE[pb[i1]], o2 = OPAQUE[pb[i2]], o3 = OPAQUE[pb[i3]];
+        const both = o1 & o2;
+        aoV[v] = both ? 0 : 3 - o1 - o2 - o3;
+        const l1 = o1 ? l0 : pl[i1], l2 = o2 ? l0 : pl[i2], l3 = o3 || both ? l0 : pl[i3];
+        skyV[v] = ((l0 >> 4) + (l1 >> 4) + (l2 >> 4) + (l3 >> 4)) * 4.25;
+        blkV[v] = ((l0 & 15) + (l1 & 15) + (l2 & 15) + (l3 & 15)) * 4.25;
+      }
+      smoothQuad(buf, layers[f], qp, quv, skyV, blkV, FACE_SHADE[f], aoV, tint, fl);
+    } else {
+      quad(buf, layers[f], qp, quv, light, FACE_SHADE[f], tint, fl, false);
+    }
   }
 }
 
@@ -134,6 +177,11 @@ function cube(id, meta, idx, x, y, z, d, col) {
     const nid = pb[fi];
     if (OPAQUE[nid] || (nid === id && d.cullSame)) continue;
     let layer = f === front ? d.front : faces[f];
+    if (d.ctm >= 0) {
+      const nb = CTM_NB[f];
+      const mask = (pb[idx + NOFF[nb[0]]] === id ? 1 : 0) | (pb[idx + NOFF[nb[1]]] === id ? 2 : 0) | (pb[idx + NOFF[nb[2]]] === id ? 4 : 0) | (pb[idx + NOFF[nb[3]]] === id ? 8 : 0);
+      layer = d.ctm + mask;
+    }
     let ft = tint, overlay = false;
     if (isGrass) {
       if (f === 2) ft = tints.grass[col];
@@ -187,38 +235,37 @@ function cross(id, idx, x, y, z, d, col, wx, wz) {
   const light = pl[idx], fl = d.anim | 4, layer = d.faces[0];
   const a = 0.5 - 0.45, b = 0.5 + 0.45;
   const cx = x + ox, cz = z + oz;
-  quv.set([0, 1, 1, 1, 1, 0, 0, 0]);
-  qp.set([cx + a, y, cz + a, cx + b, y, cz + b, cx + b, y + 1, cz + b, cx + a, y + 1, cz + a]);
-  quad(OPQ, layer, qp, quv, light, 1, tint, fl, true);
-  qp.set([cx + a, y, cz + b, cx + b, y, cz + a, cx + b, y + 1, cz + a, cx + a, y + 1, cz + b]);
-  quad(OPQ, layer, qp, quv, light, 1, tint, fl, true);
+  setQp(cx + a, y, cz + a, cx + b, y, cz + b, cx + b, y + 1, cz + b, cx + a, y + 1, cz + a);
+  quad(OPQ, layer, qp, QUNIT_UV, light, 1, tint, fl, true);
+  setQp(cx + a, y, cz + b, cx + b, y, cz + a, cx + b, y + 1, cz + a, cx + a, y + 1, cz + b);
+  quad(OPQ, layer, qp, QUNIT_UV, light, 1, tint, fl, true);
 }
 
 function crop(meta, idx, x, y, z, d) {
   const layer = d.faces[0] + (meta & 7), light = pl[idx];
   const y0 = y - 1 / 16, y1 = y + 15 / 16;
-  quv.set([0, 1, 1, 1, 1, 0, 0, 0]);
-  for (const o of [0.25, 0.75]) {
-    qp.set([x + o, y0, z, x + o, y0, z + 1, x + o, y1, z + 1, x + o, y1, z]);
-    quad(OPQ, layer, qp, quv, light, 1, 0xffffff, 4, true);
-    qp.set([x, y0, z + o, x + 1, y0, z + o, x + 1, y1, z + o, x, y1, z + o]);
-    quad(OPQ, layer, qp, quv, light, 1, 0xffffff, 4, true);
+  for (let i = 0; i < 2; i++) {
+    const o = i === 0 ? 0.25 : 0.75;
+    setQp(x + o, y0, z, x + o, y0, z + 1, x + o, y1, z + 1, x + o, y1, z);
+    quad(OPQ, layer, qp, QUNIT_UV, light, 1, 0xffffff, 4, true);
+    setQp(x, y0, z + o, x + 1, y0, z + o, x + 1, y1, z + o, x, y1, z + o);
+    quad(OPQ, layer, qp, QUNIT_UV, light, 1, 0xffffff, 4, true);
   }
 }
 
 function fire(idx, x, y, z, d) {
   const layer = d.faces[0], light = 0x0f | (pl[idx] & 0xf0);
-  quv.set([0, 1, 1, 1, 1, 0, 0, 0]);
   const fl = 3 | 4;
-  qp.set([x, y, z, x + 1, y, z + 1, x + 1, y + 1, z + 1, x, y + 1, z]);
-  quad(OPQ, layer, qp, quv, light, 1, 0xffffff, fl, true);
-  qp.set([x, y, z + 1, x + 1, y, z, x + 1, y + 1, z, x, y + 1, z + 1]);
-  quad(OPQ, layer, qp, quv, light, 1, 0xffffff, fl, true);
-  for (const o of [0.05, 0.95]) {
-    qp.set([x + o, y, z, x + o, y, z + 1, x + o, y + 1, z + 1, x + o, y + 1, z]);
-    quad(OPQ, layer, qp, quv, light, 1, 0xffffff, fl, true);
-    qp.set([x, y, z + o, x + 1, y, z + o, x + 1, y + 1, z + o, x, y + 1, z + o]);
-    quad(OPQ, layer, qp, quv, light, 1, 0xffffff, fl, true);
+  setQp(x, y, z, x + 1, y, z + 1, x + 1, y + 1, z + 1, x, y + 1, z);
+  quad(OPQ, layer, qp, QUNIT_UV, light, 1, 0xffffff, fl, true);
+  setQp(x, y, z + 1, x + 1, y, z, x + 1, y + 1, z, x, y + 1, z + 1);
+  quad(OPQ, layer, qp, QUNIT_UV, light, 1, 0xffffff, fl, true);
+  for (let i = 0; i < 2; i++) {
+    const o = i === 0 ? 0.05 : 0.95;
+    setQp(x + o, y, z, x + o, y, z + 1, x + o, y + 1, z + 1, x + o, y + 1, z);
+    quad(OPQ, layer, qp, QUNIT_UV, light, 1, 0xffffff, fl, true);
+    setQp(x, y, z + o, x + 1, y, z + o, x + 1, y + 1, z + o, x, y + 1, z + o);
+    quad(OPQ, layer, qp, QUNIT_UV, light, 1, 0xffffff, fl, true);
   }
 }
 
@@ -234,20 +281,46 @@ function torch(meta, idx, x, y, z, d) {
   const X0 = x + bx, Z0 = z + bz, Y0 = y + by, w = 1 / 16;
   const X1 = X0 + sx, Z1 = Z0 + sz, Y1 = Y0 + 1;
   // four full-size side quads set in by 7/16 (texture is transparent outside the stick)
-  quv.set([0, 1, 1, 1, 1, 0, 0, 0]);
-  qp.set([X0 + w, Y0, Z0 + 0.5, X0 + w, Y0, Z0 - 0.5, X1 + w, Y1, Z1 - 0.5, X1 + w, Y1, Z1 + 0.5]);
-  quad(OPQ, layer, qp, quv, light, 1, 0xffffff, 4, false);
-  qp.set([X0 - w, Y0, Z0 - 0.5, X0 - w, Y0, Z0 + 0.5, X1 - w, Y1, Z1 + 0.5, X1 - w, Y1, Z1 - 0.5]);
-  quad(OPQ, layer, qp, quv, light, 1, 0xffffff, 4, false);
-  qp.set([X0 - 0.5, Y0, Z0 + w, X0 + 0.5, Y0, Z0 + w, X1 + 0.5, Y1, Z1 + w, X1 - 0.5, Y1, Z1 + w]);
-  quad(OPQ, layer, qp, quv, light, 1, 0xffffff, 4, false);
-  qp.set([X0 + 0.5, Y0, Z0 - w, X0 - 0.5, Y0, Z0 - w, X1 - 0.5, Y1, Z1 - w, X1 + 0.5, Y1, Z1 - w]);
-  quad(OPQ, layer, qp, quv, light, 1, 0xffffff, 4, false);
+  setQp(X0 + w, Y0, Z0 + 0.5, X0 + w, Y0, Z0 - 0.5, X1 + w, Y1, Z1 - 0.5, X1 + w, Y1, Z1 + 0.5);
+  quad(OPQ, layer, qp, QUNIT_UV, light, 1, 0xffffff, 4, false);
+  setQp(X0 - w, Y0, Z0 - 0.5, X0 - w, Y0, Z0 + 0.5, X1 - w, Y1, Z1 + 0.5, X1 - w, Y1, Z1 - 0.5);
+  quad(OPQ, layer, qp, QUNIT_UV, light, 1, 0xffffff, 4, false);
+  setQp(X0 - 0.5, Y0, Z0 + w, X0 + 0.5, Y0, Z0 + w, X1 + 0.5, Y1, Z1 + w, X1 - 0.5, Y1, Z1 + w);
+  quad(OPQ, layer, qp, QUNIT_UV, light, 1, 0xffffff, 4, false);
+  setQp(X0 + 0.5, Y0, Z0 - w, X0 - 0.5, Y0, Z0 - w, X1 - 0.5, Y1, Z1 - w, X1 + 0.5, Y1, Z1 - w);
+  quad(OPQ, layer, qp, QUNIT_UV, light, 1, 0xffffff, 4, false);
   // top cap
   const t = 10 / 16, tx = X0 + sx * t, tz = Z0 + sz * t, ty = Y0 + t;
-  quv.set([7 / 16, 8 / 16, 9 / 16, 8 / 16, 9 / 16, 6 / 16, 7 / 16, 6 / 16]);
-  qp.set([tx - w, ty, tz + w, tx + w, ty, tz + w, tx + w, ty, tz - w, tx - w, ty, tz - w]);
+  setQuv(7 / 16, 8 / 16, 9 / 16, 8 / 16, 9 / 16, 6 / 16, 7 / 16, 6 / 16);
+  setQp(tx - w, ty, tz + w, tx + w, ty, tz + w, tx + w, ty, tz - w, tx - w, ty, tz - w);
   quad(OPQ, layer, qp, quv, light, 1, 0xffffff, 4, false);
+}
+
+function lantern(idx, x, y, z, d) {
+  const layer = d.faces[0], light = pl[idx] | 0x0f;
+  const sub = (x0, y0, z0, x1, y1, z1, su0, sv0, su1, sv1, tu0, tv0, tu1, tv1) => {
+    const u0 = su0 / 16, v0 = sv0 / 16, u1 = su1 / 16, v1 = sv1 / 16;
+    const pu0 = tu0 / 16, pv0 = tv0 / 16, pu1 = tu1 / 16, pv1 = tv1 / 16;
+    setQuv(u0, v1, u1, v1, u1, v0, u0, v0);
+    setQp(x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1); quad(OPQ, layer, qp, quv, light, 0.85, 0xffffff, 4, false);
+    setQp(x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0); quad(OPQ, layer, qp, quv, light, 0.85, 0xffffff, 4, false);
+    setQp(x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1); quad(OPQ, layer, qp, quv, light, 0.92, 0xffffff, 4, false);
+    setQp(x1, y0, z0, x0, y0, z0, x0, y1, z0, x1, y1, z0); quad(OPQ, layer, qp, quv, light, 0.92, 0xffffff, 4, false);
+    setQuv(pu0, pv1, pu1, pv1, pu1, pv0, pu0, pv0);
+    setQp(x0, y1, z1, x1, y1, z1, x1, y1, z0, x0, y1, z0); quad(OPQ, layer, qp, quv, light, 1.0, 0xffffff, 4, false);
+    setQp(x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1); quad(OPQ, layer, qp, quv, light, 0.65, 0xffffff, 4, false);
+  };
+  // Lantern body (5..11, 0..7, 5..11) + top cap (6..10, 7..9, 6..10) matching template_lantern.json
+  sub(x + 5 / 16, y, z + 5 / 16, x + 11 / 16, y + 7 / 16, z + 11 / 16, 0, 2, 6, 9, 0, 9, 6, 15);
+  sub(x + 6 / 16, y + 7 / 16, z + 6 / 16, x + 10 / 16, y + 9 / 16, z + 10 / 16, 1, 0, 5, 2, 1, 10, 5, 14);
+  // Top chain ring (crossed planes at 45 deg)
+  const cx = x + 0.5, cz = z + 0.5, r = 1.5 / 16 / Math.SQRT2, y0 = y + 9 / 16, y1 = y + 11 / 16;
+  setQuv(11 / 16, 3 / 16, 14 / 16, 3 / 16, 14 / 16, 1 / 16, 11 / 16, 1 / 16);
+  setQp(cx - r, y0, cz - r, cx + r, y0, cz + r, cx + r, y1, cz + r, cx - r, y1, cz - r); quad(OPQ, layer, qp, quv, light, 1, 0xffffff, 4, false);
+  setQp(cx + r, y0, cz + r, cx - r, y0, cz - r, cx - r, y1, cz - r, cx + r, y1, cz + r); quad(OPQ, layer, qp, quv, light, 1, 0xffffff, 4, false);
+  setQuv(11 / 16, 12 / 16, 14 / 16, 12 / 16, 14 / 16, 10 / 16, 11 / 16, 10 / 16);
+  setQp(cx - r, y0, cz + r, cx + r, y0, cz - r, cx + r, y1, cz - r, cx - r, y1, cz + r); quad(OPQ, layer, qp, quv, light, 1, 0xffffff, 4, false);
+  setQp(cx + r, y0, cz - r, cx - r, y0, cz + r, cx - r, y1, cz + r, cx + r, y1, cz - r); quad(OPQ, layer, qp, quv, light, 1, 0xffffff, 4, false);
 }
 
 function fluidCorner(id, i00, i10, i01, i11) {
@@ -283,21 +356,20 @@ function fluid(id, idx, x, y, z, d, col) {
   const lit = (n) => (lava ? 0xff : maxLight(own, pl[n]));
   const shade = (f) => (lava ? 1 : FACE_SHADE[f]);
   if (!above && !(OPAQUE[pb[idx + 1]] && h00 >= 1 && h10 >= 1 && h01 >= 1 && h11 >= 1)) {
-    quv.set([0, 1, 1, 1, 1, 0, 0, 0]);
-    qp.set([x, y + h01, z + 1, x + 1, y + h11, z + 1, x + 1, y + h10, z, x, y + h00, z]);
-    quad(buf, layer, qp, quv, lit(idx + 1), 1, tint, fl, false);
+    setQp(x, y + h01, z + 1, x + 1, y + h11, z + 1, x + 1, y + h10, z, x, y + h00, z);
+    quad(buf, layer, qp, QUNIT_UV, lit(idx + 1), 1, tint, fl, false);
   }
   const nb = pb[idx - 1];
   if (nb !== id && !OPAQUE[nb]) {
-    quv.set([0, 0, 1, 0, 1, 1, 0, 1]);
-    qp.set([x, y, z, x + 1, y, z, x + 1, y, z + 1, x, y, z + 1]);
+    setQuv(0, 0, 1, 0, 1, 1, 0, 1);
+    setQp(x, y, z, x + 1, y, z, x + 1, y, z + 1, x, y, z + 1);
     quad(buf, layer, qp, quv, lit(idx - 1), shade(3), tint, fl, false);
   }
   const side = (f, n, ax, az, ha, bx2, bz2, hb) => {
     const b = pb[n];
     if (b === id || OPAQUE[b]) return;
-    quv.set([0, 1, 1, 1, 1, 1 - hb, 0, 1 - ha]);
-    qp.set([ax, y, az, bx2, y, bz2, bx2, y + hb, bz2, ax, y + ha, az]);
+    setQuv(0, 1, 1, 1, 1, 1 - hb, 0, 1 - ha);
+    setQp(ax, y, az, bx2, y, bz2, bx2, y + hb, bz2, ax, y + ha, az);
     quad(buf, layer, qp, quv, lit(n), shade(f), tint, fl, false);
   };
   side(0, idx + SX, x + 1, z + 1, h11, x + 1, z, h10);
@@ -317,6 +389,7 @@ function special(id, meta, idx, x, y, z, d, col, wx, wz) {
     case SH.CROP: crop(meta, idx, x, y, z, d); break;
     case SH.FIRE: fire(idx, x, y, z, d); break;
     case SH.TORCH: torch(meta, idx, x, y, z, d); break;
+    case SH.LANTERN: lantern(idx, x, y, z, d); break;
     case SH.FLUID: fluid(id, idx, x, y, z, d, col); break;
     case SH.SLAB:
       if (meta & 1) box(OPQ, idx, x, y, z, 0, 0.5, 0, 1, 1, 1, d.faces, 63, 0xffffff, fl);
@@ -393,6 +466,51 @@ function special(id, meta, idx, x, y, z, d, col, wx, wz) {
       box(OPQ, idx, x, y, z, 0, 0, 0, 1, 9 * p16, 1, L6, 63 & ~(1 << inner), 0xffffff, 4, rot);
       break;
     }
+    case SH.WALL: {
+      box(OPQ, idx, x, y, z, 4 * p16, 0, 4 * p16, 12 * p16, 1, 12 * p16, d.faces, 63, 0xffffff, 0);
+      if (fenceConnects(pb[idx + SX])) box(OPQ, idx, x, y, z, 12 * p16, 0, 5 * p16, 1, 14 * p16, 11 * p16, d.faces, 63 & ~2, 0xffffff, 0, 0, id);
+      if (fenceConnects(pb[idx - SX])) box(OPQ, idx, x, y, z, 0, 0, 5 * p16, 4 * p16, 14 * p16, 11 * p16, d.faces, 63 & ~1, 0xffffff, 0, 0, id);
+      if (fenceConnects(pb[idx + SZ])) box(OPQ, idx, x, y, z, 5 * p16, 0, 12 * p16, 11 * p16, 14 * p16, 1, d.faces, 63 & ~32, 0xffffff, 0, 0, id);
+      if (fenceConnects(pb[idx - SZ])) box(OPQ, idx, x, y, z, 5 * p16, 0, 0, 11 * p16, 14 * p16, 4 * p16, d.faces, 63 & ~16, 0xffffff, 0, 0, id);
+      break;
+    }
+    case SH.PANE: {
+      const buf = d.transl ? TRN : OPQ;
+      const cx0 = 7 * p16, cx1 = 9 * p16;
+      const e = fenceConnects(pb[idx + SX]), w = fenceConnects(pb[idx - SX]);
+      const s = fenceConnects(pb[idx + SZ]), n = fenceConnects(pb[idx - SZ]);
+      if (!e && !w && !n && !s) {
+        box(buf, idx, x, y, z, cx0, 0, cx0, cx1, 1, cx1, d.faces, 63, 0xffffff, 4);
+      } else {
+        box(buf, idx, x, y, z, cx0, 0, cx0, cx1, 1, cx1, d.faces, 63, 0xffffff, 4);
+        if (e) box(buf, idx, x, y, z, cx1, 0, cx0, 1, 1, cx1, d.faces, 63 & ~2, 0xffffff, 4);
+        if (w) box(buf, idx, x, y, z, 0, 0, cx0, cx0, 1, cx1, d.faces, 63 & ~1, 0xffffff, 4);
+        if (s) box(buf, idx, x, y, z, cx0, 0, cx1, cx1, 1, 1, d.faces, 63 & ~32, 0xffffff, 4);
+        if (n) box(buf, idx, x, y, z, cx0, 0, 0, cx1, 1, cx0, d.faces, 63 & ~16, 0xffffff, 4);
+      }
+      break;
+    }
+    case SH.CARPET:
+      box(OPQ, idx, x, y, z, 0, 0, 0, 1, p16, 1, d.faces, 63, 0xffffff, 4);
+      break;
+    case SH.TRAPDOOR:
+      if (meta & 4) box(OPQ, idx, x, y, z, 0, 0, 0, 1, 1, 3 * p16, d.faces, 63, 0xffffff, 4);
+      else box(OPQ, idx, x, y, z, 0, 0, 0, 1, 3 * p16, 1, d.faces, 63, 0xffffff, 4);
+      break;
+    case SH.PRESSURE_PLATE:
+      box(OPQ, idx, x, y, z, p16, 0, p16, 15 * p16, meta & 1 ? 0.5 * p16 : p16, 15 * p16, d.faces, 63, 0xffffff, 4);
+      break;
+    case SH.BUTTON:
+      box(OPQ, idx, x, y, z, 5 * p16, 0, 6 * p16, 11 * p16, meta & 8 ? p16 : 2 * p16, 10 * p16, d.faces, 63, 0xffffff, 4);
+      break;
+    case SH.CHAIN:
+      box(OPQ, idx, x, y, z, 6.5 * p16, 0, 6.5 * p16, 9.5 * p16, 1, 9.5 * p16, d.faces, 63, 0xffffff, 4);
+      break;
+    case SH.BOX: {
+      const b = d.selBox || [0, 0, 0, 1, 1, 1];
+      box(d.transl ? TRN : OPQ, idx, x, y, z, b[0], b[1], b[2], b[3], b[4], b[5], d.faces, 63, 0xffffff, 4);
+      break;
+    }
   }
 }
 
@@ -410,7 +528,9 @@ export function meshChunk(b, m, l, cx, cz, climate) {
     for (let y = 0; y <= top; y++) {
       const idx = colBase + y, id = pb[idx];
       if (id === 0) continue;
-      const d = blocks[id];
+      let d = blocks[id];
+      if (!d) d = blocks[B.MISSING_BLOCK];
+      if (!d) continue;
       if (d.tint && !tinted) {
         tinted = true;
         for (let i = 0; i < 16; i++) for (let j = 0; j < 16; j++) {
@@ -429,7 +549,7 @@ export function meshChunk(b, m, l, cx, cz, climate) {
 // Standalone mesh of a single block (for held items, dropped items, falling blocks).
 let single = null;
 export function meshSingle(id, meta = 0) {
-  if (!single) single = { b: new Uint8Array(PSIZE), m: new Uint8Array(PSIZE), l: new Uint8Array(PSIZE).fill(0xf0) };
+  if (!single) single = { b: new Uint16Array(PSIZE), m: new Uint8Array(PSIZE), l: new Uint8Array(PSIZE).fill(0xf0) };
   const i = (1 * PW + 1) * PH + 1;
   single.b[i] = id; single.m[i] = meta;
   const fake = { grass: () => 0x7fb84a, foliage: () => 0x5fa82e, water: () => 0x3f76e4 };

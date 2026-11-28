@@ -1,10 +1,11 @@
 // WebGL2 renderer: terrain, sky, clouds, entities, particles, overlays and the first-person hand.
 import { m4, Frustum, clamp, lerp } from './math.js';
-import { TEX, texId, ANIM_FRAMES, B, blocks, SHAPE, SH, WH, getBoxes } from './blocks.js';
+import { TEX, texId, ANIM_FRAMES, B, blocks, BLOCK_CAP, SHAPE, SH, WH, getBoxes } from './blocks.js';
 import { buildArrayData, getTex, sunImage, moonImage } from './textures.js';
 import { meshSingle, FACE_SHADE } from './mesher.js';
-import { items } from './items.js';
+import { items, I } from './items.js';
 import { mulberry32, Perlin } from './noise.js';
+import { ShaderPipeline } from './gfx/pipeline.js';
 
 const CHUNK_VS = `#version 300 es
 layout(location=0) in vec3 a_pos;
@@ -16,14 +17,47 @@ layout(location=5) in float a_flags;
 uniform mat4 u_vp;
 uniform vec3 u_offset;
 uniform vec3 u_frames;
-uniform float u_sun;
-uniform float u_gamma;
 uniform vec2 u_lightOverride;
 uniform float u_fogDist;
 out vec3 v_uvl;
-out vec3 v_color;
+out vec3 v_ao;
+out vec2 v_light;
+out vec3 v_pos;
 out float v_dist;
 out float v_nomip;
+void main() {
+  vec3 p = a_pos / 256.0 - 1.0 + u_offset;
+  gl_Position = u_vp * vec4(p, 1.0);
+  float anim = mod(a_flags, 4.0);
+  float layer = a_layer + (anim > 2.5 ? u_frames.z : anim > 1.5 ? u_frames.y : anim > 0.5 ? u_frames.x : 0.0);
+  v_nomip = mod(floor(a_flags / 4.0), 2.0); // bit 2 only; bits 3-7 carry sway data
+  v_uvl = vec3(a_uv / 128.0, layer);
+  v_ao = a_color;
+  v_light = u_lightOverride.x >= 0.0 ? u_lightOverride : a_light;
+  v_pos = p;
+  v_dist = u_fogDist >= 0.0 ? u_fogDist : length(p);
+}`;
+const CHUNK_FS = `#version 300 es
+precision highp float;
+precision highp sampler2DArray;
+uniform sampler2DArray u_tex;
+uniform float u_sun;
+uniform float u_gamma;
+uniform float u_heldLight;
+uniform vec2 u_lightOverride;
+uniform vec3 u_fogColor;
+uniform vec2 u_fog;
+uniform float u_alphaTest;
+uniform vec4 u_overlay;
+uniform float u_alpha;
+uniform vec4 u_colorCorrect;
+in vec3 v_uvl;
+in vec3 v_ao;
+in vec2 v_light;
+in vec3 v_pos;
+in float v_dist;
+in float v_nomip;
+out vec4 o;
 vec3 lightColor(float sky, float blk) {
   float s = sky / (4.0 - 3.0 * sky);
   float b = blk / (4.0 - 3.0 * blk);
@@ -38,36 +72,25 @@ vec3 lightColor(float sky, float blk) {
   return clamp(c * 0.96 + 0.03, 0.0, 1.0);
 }
 void main() {
-  vec3 p = a_pos / 256.0 - 1.0 + u_offset;
-  gl_Position = u_vp * vec4(p, 1.0);
-  float anim = mod(a_flags, 4.0);
-  float layer = a_layer + (anim > 2.5 ? u_frames.z : anim > 1.5 ? u_frames.y : anim > 0.5 ? u_frames.x : 0.0);
-  v_nomip = a_flags >= 4.0 ? 1.0 : 0.0;
-  v_uvl = vec3(a_uv / 128.0, layer);
-  vec2 l = u_lightOverride.x >= 0.0 ? u_lightOverride : a_light;
-  v_color = a_color * lightColor(l.x, l.y);
-  v_dist = u_fogDist >= 0.0 ? u_fogDist : length(p);
-}`;
-const CHUNK_FS = `#version 300 es
-precision highp float;
-precision highp sampler2DArray;
-uniform sampler2DArray u_tex;
-uniform vec3 u_fogColor;
-uniform vec2 u_fog;
-uniform float u_alphaTest;
-uniform vec4 u_overlay;
-uniform float u_alpha;
-in vec3 v_uvl;
-in vec3 v_color;
-in float v_dist;
-in float v_nomip;
-out vec4 o;
-void main() {
   vec4 t = v_nomip > 0.5 ? textureLod(u_tex, v_uvl, 0.0) : texture(u_tex, v_uvl);
   if (t.a < u_alphaTest) discard;
-  vec3 c = mix(t.rgb * v_color, u_overlay.rgb, u_overlay.a);
+  vec2 l = v_light;
+  if (u_heldLight > 0.0 && u_lightOverride.x < 0.0) {
+    float d = length(v_pos);
+    l.y = max(l.y, max(0.0, u_heldLight - d / 15.0));
+  }
+  vec3 lit = v_ao * lightColor(l.x, l.y);
+  vec3 c = mix(t.rgb * lit, u_overlay.rgb, u_overlay.a);
   float f = clamp((v_dist - u_fog.x) / (u_fog.y - u_fog.x), 0.0, 1.0);
-  o = vec4(mix(c, u_fogColor, f), t.a * u_alpha);
+  vec3 col = mix(c, u_fogColor, f);
+  // Color correction (exposure, contrast, saturation, warmth)
+  col *= u_colorCorrect.x;
+  col = (col - 0.5) * u_colorCorrect.y + 0.5;
+  float luma = dot(col, vec3(0.299, 0.587, 0.114));
+  col = mix(vec3(luma), col, u_colorCorrect.z);
+  col.r += u_colorCorrect.w * 0.18;
+  col.b -= u_colorCorrect.w * 0.18;
+  o = vec4(clamp(col, 0.0, 1.0), t.a * u_alpha);
 }`;
 const MODEL_VS = `#version 300 es
 layout(location=0) in vec3 a_pos;
@@ -126,7 +149,7 @@ void main() {
   vec4 p = u_inv * vec4(v_ndc, 1.0, 1.0);
   vec3 dir = normalize(p.xyz / p.w);
   float h = dir.y;
-  vec3 col = mix(u_horizon, u_zenith, smoothstep(0.0, 0.42, h));
+  vec3 col = mix(u_horizon, u_zenith, smoothstep(0.122, 0.55, h));
   vec2 a = normalize(dir.xz + vec2(1e-5)), b = normalize(u_sunDir.xz + vec2(1e-5));
   float sd = max(dot(a, b), 0.0);
   float glow = u_sunset.a * sd * sd * sd * (1.0 - smoothstep(0.0, 0.5, abs(h)));
@@ -211,16 +234,33 @@ export class Renderer {
     this.modelProg = this._program(MODEL_VS, MODEL_FS);
     this.skyProg = this._program(SKY_VS, SKY_FS);
     this.partProg = this._program(PART_VS, PART_FS);
+    // Optional shader pipeline (Low/Medium/High). While it is inactive everything below draws exactly
+    // as before; see src/gfx/pipeline.js.
+    this.pipeline = new ShaderPipeline(this);
+    canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.pipeline.onContextLost(); });
+    canvas.addEventListener('webglcontextrestored', () => this.pipeline.onContextRestored());
     this.proj = m4.create(); this.view = m4.create(); this.vp = m4.create(); this.inv = m4.create();
+    this.skyVp = m4.create(); this.skyInv = m4.create();
     this.tmp = m4.create(); this.tmp2 = m4.create();
     this.frustum = new Frustum();
     this.cam = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
-    this.settings = { fov: 70, gamma: 0.35, clouds: true, bobbing: true, renderScale: 1 };
-    this.fogColor = [0.7, 0.8, 1];
-    this.fog = [100, 160];
+    this.settings = { fov: 70, gamma: 0.35, clouds: true, bobbing: true, renderScale: 1, fogStart: 0.68, better3dBooks: true };
+    this.fogColor = new Float32Array([0.7, 0.8, 1]);
+    this.zenith = new Float32Array([0.471, 0.655, 1.0]);
+    this._skyZenith = new Float32Array([0.471, 0.655, 1.0]);
+    this._skyFog = new Float32Array([0.753, 0.847, 1.0]);
+    this._targetZ = new Float32Array(3);
+    this._targetFog = new Float32Array(3);
+    this._cloudCol = new Float32Array(4);
+    this.sunset = new Float32Array(4);
+    this.sunDir = new Float32Array(3);
+    this._lightning = 0;
+    this._lastBeginMs = performance.now();
+    this.fog = new Float32Array([100, 160]);
     this.sun = 1;
     this.frames = [0, 0, 0];
     this.drawn = 0;
+    this.visible = [];
     this._initTextures();
     this._initBuffers();
     this._buildSky();
@@ -229,6 +269,15 @@ export class Renderer {
     this.flatMeshes = new Map();
     this._light = [1, 1, 1];
     this.resize();
+  }
+
+  // Shaders option from the settings screen: tier = off|low|medium|high, preset = vanilla|cinematic.
+  setShaderSettings(tier, preset) {
+    this.pipeline.setSettings(tier, preset);
+  }
+  // Runs the post chain and shows the frame. Does nothing when the pipeline is inactive.
+  endScene() {
+    this.pipeline.finish();
   }
 
   _program(vs, fs) {
@@ -270,7 +319,10 @@ export class Renderer {
     const sun = sunImage(), moon = moonImage();
     this.sunTex = this.texture2D(sun.d, 32, 32);
     this.moonTex = this.texture2D(moon.d, 32, 32);
-    // flat item sprite atlas (16x16 cells in a 512-wide sheet)
+    this._buildItemAtlas();
+    this._initBook3D();
+  }
+  _buildItemAtlas() {
     const flat = [];
     for (const it of items) if (it && it.icon) flat.push(it);
     const cols = 32, rows = Math.ceil(flat.length / cols);
@@ -285,7 +337,65 @@ export class Renderer {
       this.flatUV.set(it.id, [cx / aw, cy / ah, 16 / aw, 16 / ah]);
       this.flatImg.set(it.id, im);
     });
+    if (this.itemTex) this.gl.deleteTexture(this.itemTex);
     this.itemTex = this.texture2D(atlas, aw, ah);
+  }
+  _initBook3D() {
+    // Procedural 64x64 atlas for Punched's Better 3D Books:
+    // TL: front cover, TR: back/spine, BL: pages, BR: gold clasp (top) + red ribbon (bottom)
+    const S = 64, d = new Uint8Array(S * S * 4);
+    const put = (x, y, hex) => {
+      const i = (y * S + x) * 4;
+      d[i] = (hex >> 16) & 255; d[i + 1] = (hex >> 8) & 255; d[i + 2] = hex & 255; d[i + 3] = 255;
+    };
+    const fill = (x0, y0, w, h, fn) => {
+      for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) put(x, y, fn(x - x0, y - y0));
+    };
+    // Front cover (0..31, 0..31)
+    fill(0, 0, 32, 32, (x, y) => {
+      const edge = x < 2 || x > 29 || y < 2 || y > 29;
+      const trim = (x < 5 && y < 5) || (x > 26 && y < 5) || (x < 5 && y > 26) || (x > 26 && y > 26);
+      const crest = Math.abs(x - 16) + Math.abs(y - 14) <= 4;
+      if (trim || crest) return (x + y) & 1 ? 0xe8c84a : 0xd4aa32;
+      if (edge) return 0x4b200d;
+      return ((x * 7 + y * 13) % 11 === 0) ? 0x6b2e14 : 0x7d391b;
+    });
+    // Back cover & spine (32..63, 0..31)
+    fill(32, 0, 32, 32, (x, y) => {
+      if (x < 2 || x > 29 || y < 2 || y > 29) return 0x4b200d;
+      if (y === 7 || y === 8 || y === 15 || y === 16 || y === 23 || y === 24) return 0x52230f;
+      return ((x * 5 + y * 11) % 9 === 0) ? 0x652b12 : 0x763419;
+    });
+    // Pages (0..31, 32..63)
+    fill(0, 32, 32, 32, (x, y) => {
+      if (y % 3 === 0) return 0xd2c29d;
+      return ((x + y) & 3) === 0 ? 0xe8dcc0 : 0xf4ecd6;
+    });
+    // Gold clasp (32..63, 32..47) + Crimson ribbon (32..63, 48..63)
+    fill(32, 32, 32, 16, (x, y) => (x < 3 || y < 2 || x > 28 || y > 13 ? 0xb5881a : 0xf0cf52));
+    fill(32, 48, 32, 16, (x, y) => (y > 12 && (x < 8 || x > 23) ? 0x7a0c0c : (x & 1 ? 0xc92222 : 0xb01919)));
+    this.book3dTex = this.texture2D(d, S, S);
+
+    const out = [];
+    const q = (pts, u0, v0, u1, v1, shade) => {
+      const uvs = [[u0, v1], [u1, v1], [u1, v0], [u0, v0]];
+      for (const i of [0, 1, 2, 0, 2, 3]) out.push(pts[i][0], pts[i][1], pts[i][2], uvs[i][0], uvs[i][1], shade);
+    };
+    const box = (x0, y0, z0, x1, y1, z1, u0, v0, u1, v1) => {
+      q([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], u0, v0, u1, v1, 1.0);   // +Z front
+      q([[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]], u0, v0, u1, v1, 0.85);  // -Z back
+      q([[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]], u0, v0, u1, v1, 0.78);  // +X right
+      q([[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]], u0, v0, u1, v1, 0.72);  // -X left
+      q([[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]], u0, v0, u1, v1, 0.95);  // +Y top
+      q([[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], u0, v0, u1, v1, 0.58);  // -Y bottom
+    };
+    box(-0.30, -0.38, -0.11, 0.30, 0.38, -0.07, 0.52, 0.02, 0.98, 0.48);  // Back cover
+    box(-0.33, -0.38, -0.11, -0.25, 0.38, 0.11, 0.52, 0.02, 0.98, 0.48);  // Ribbed spine
+    box(-0.26, -0.35, -0.07, 0.27, 0.35, 0.07, 0.02, 0.52, 0.48, 0.98);   // Recessed pages
+    box(-0.30, -0.38, 0.07, 0.30, 0.38, 0.11, 0.02, 0.02, 0.48, 0.48);    // Front cover
+    box(0.27, -0.08, -0.04, 0.32, 0.08, 0.04, 0.52, 0.52, 0.98, 0.73);    // Gold clasp
+    box(0.02, -0.47, -0.02, 0.09, -0.34, 0.02, 0.52, 0.77, 0.98, 0.98);   // Bookmark ribbon
+    this._book3dMesh = this.createMesh(out);
   }
   texture2D(data, w, h) {
     const gl = this.gl;
@@ -376,6 +486,11 @@ export class Renderer {
 
   resize() {
     const c = this.canvas;
+    if (this._forceSize) {
+      const [fw, fh] = this._forceSize;
+      if (c.width !== fw || c.height !== fh) { c.width = fw; c.height = fh; }
+      return;
+    }
     const dpr = Math.min(window.devicePixelRatio || 1, 2) * this.settings.renderScale;
     const w = Math.max(1, Math.floor(c.clientWidth * dpr)), h = Math.max(1, Math.floor(c.clientHeight * dpr));
     if (c.width !== w || c.height !== h) {
@@ -462,6 +577,15 @@ export class Renderer {
   }
 
   // ---- sky / clouds ---------------------------------------------------------------------
+  reloadTextures() {
+    const gl = this.gl;
+    const data = buildArrayData();
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.blockTex);
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 16, 16, TEX.length, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    this.flatMeshes.clear();
+    this._buildItemAtlas();
+  }
   _buildSky() {
     const r = mulberry32(10842);
     const stars = [];
@@ -491,33 +615,45 @@ export class Renderer {
     this.celestialMesh = this.createMesh(quad);
   }
   _buildClouds() {
-    const N = 64, CELL = 12, TH = 4;
+    const gl = this.gl;
+    const N = 256;
     const n = new Perlin(90210);
-    const on = new Uint8Array(N * N);
+    const data = new Uint8Array(N * N * 4);
     const wrapNoise = (x, z) => {
-      // tileable noise via blending four shifted samples
       const fx = x / N, fz = z / N;
-      const s = (ox, oz) => n.fbm2((x + ox) / 9, (z + oz) / 9, 3);
+      const s = (ox, oz) => n.fbm2((x + ox) / 36, (z + oz) / 36, 4);
       return (s(0, 0) * (1 - fx) + s(-N, 0) * fx) * (1 - fz) + (s(0, -N) * (1 - fx) + s(-N, -N) * fx) * fz;
     };
-    for (let x = 0; x < N; x++) for (let z = 0; z < N; z++) on[x * N + z] = wrapNoise(x, z) > 0.08 ? 1 : 0;
-    const at = (x, z) => on[((x + N) % N) * N + ((z + N) % N)];
-    const out = [];
-    for (let x = 0; x < N; x++) for (let z = 0; z < N; z++) {
-      if (!at(x, z)) continue;
-      const x0 = x * CELL, z0 = z * CELL, x1 = x0 + CELL, z1 = z0 + CELL;
-      pushBox(out, x0, 0, z0, x1, TH, z1, (f) => {
-        if (f === 0) return at(x + 1, z) ? null : [0, 0, 1, 1];
-        if (f === 1) return at(x - 1, z) ? null : [0, 0, 1, 1];
-        if (f === 4) return at(x, z + 1) ? null : [0, 0, 1, 1];
-        if (f === 5) return at(x, z - 1) ? null : [0, 0, 1, 1];
-        return [0, 0, 1, 1];
-      });
+    for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
+      const v = wrapNoise(x, z);
+      const t = clamp((v - 0.02) / 0.34, 0, 1);
+      const alpha = t * t * (3 - 2 * t); // smoothstep feathering
+      const shade = Math.round(238 + alpha * 17);
+      const i = (z * N + x) * 4;
+      data[i] = shade;
+      data[i + 1] = shade;
+      data[i + 2] = Math.min(255, shade + 4);
+      data[i + 3] = Math.round(alpha * 210);
     }
-    // brighten shading: clouds are only subtly shaded
-    for (let i = 5; i < out.length; i += 6) out[i] = 0.7 + out[i] * 0.3;
+    this.cloudTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.cloudTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+
+    this.cloudSize = 576;
+    const S = this.cloudSize;
+    const out = [
+      0, 0, 0, 0, 0, 1,
+      S, 0, 0, 1, 0, 1,
+      S, 0, S, 1, 1, 1,
+      0, 0, 0, 0, 0, 1,
+      S, 0, S, 1, 1, 1,
+      0, 0, S, 0, 1, 1,
+    ];
     this.cloudMesh = this.createMesh(out);
-    this.cloudSize = N * CELL;
   }
 
   // ---- frame ----------------------------------------------------------------------------
@@ -525,43 +661,120 @@ export class Renderer {
   begin(env) {
     const gl = this.gl, c = this.canvas, world = env.world;
     this.resize();
+    const piped = this.pipeline.prepare(c.width, c.height); // false: draw straight to the canvas as always
     gl.viewport(0, 0, c.width, c.height);
     const cam = env.cam;
     this.cam = cam;
+    const nowMs = performance.now();
+    const dtSky = clamp((nowMs - this._lastBeginMs) / 1000, 0.001, 0.1);
+    this._lastBeginMs = nowMs;
     const ang = world.celestialAngle();
     const cosA = Math.cos(ang * Math.PI * 2);
     const dayF = clamp(cosA * 2 + 0.5, 0, 1);
-    this.sun = clamp(cosA * 2 + 0.2, 0, 1) * 0.8 + 0.2;
-    this.zenith = [0.47 * dayF, 0.655 * dayF, 1.0 * dayF];
-    let fog = [0.753 * (dayF * 0.94 + 0.06), 0.847 * (dayF * 0.94 + 0.06), 1.0 * (dayF * 0.91 + 0.09)];
+
+    // Biome-dependent daytime sky color (Sky.md Section 3)
+    const bx = Math.floor(cam.x), bz = Math.floor(cam.z);
+    const temp = world.gen.climate.temp(bx, bz);
+    const humid = world.gen.climate.humid(bx, bz);
+    const isDry = temp > 0.72 && humid < 0.35;
+    const bzR = temp > 0.7 ? 0.431 : temp < 0.25 ? 0.506 : 0.471;
+    const bzG = temp > 0.7 ? 0.694 : temp < 0.25 ? 0.627 : 0.655;
+    const targetZ = this._targetZ;
+    const targetFog = this._targetFog;
+    targetZ[0] = bzR * dayF; targetZ[1] = bzG * dayF; targetZ[2] = dayF;
+    const fogDay = dayF * 0.94 + 0.06;
+    targetFog[0] = 0.753 * fogDay; targetFog[1] = 0.847 * fogDay; targetFog[2] = dayF * 0.91 + 0.09;
+    let sunScale = 1.0;
+
+    // Weather sky & fog overlays (Sky.md Section 2 & 4.2)
+    const wx = world.weather || 'clear';
+    this._hideCelestial = wx !== 'clear' && !isDry;
+    if (wx === 'rain' || wx === 'thunder') {
+      if (!isDry) {
+        const rainV = 0.404 * dayF;
+        targetZ[0] = rainV; targetZ[1] = rainV; targetZ[2] = rainV;
+        const rFog = dayF * 0.9 + 0.1;
+        targetFog[0] = 0.36 * rFog; targetFog[1] = 0.38 * rFog; targetFog[2] = 0.42 * rFog;
+        sunScale = 0.78;
+      }
+      if (wx === 'thunder') {
+        const thV = 0.2 * dayF;
+        targetZ[0] = lerp(targetZ[0], thV, 0.75); targetZ[1] = lerp(targetZ[1], thV, 0.75); targetZ[2] = lerp(targetZ[2], thV, 0.75);
+        targetFog[0] = lerp(targetFog[0], thV, 0.75); targetFog[1] = lerp(targetFog[1], thV, 0.75); targetFog[2] = lerp(targetFog[2], thV, 0.75);
+        sunScale = 0.62;
+        if (this._lightning > 0) this._lightning = Math.max(0, this._lightning - dtSky * 3.5);
+        else if (Math.random() < dtSky * 0.15) this._lightning = 1.0;
+        if (this._lightning > 0) {
+          const lf = 0.45 * this._lightning;
+          targetZ[0] = lerp(targetZ[0], 0.8, lf); targetZ[1] = lerp(targetZ[1], 0.8, lf); targetZ[2] = lerp(targetZ[2], 1.0, lf);
+          targetFog[0] = lerp(targetFog[0], 0.8, lf); targetFog[1] = lerp(targetFog[1], 0.8, lf); targetFog[2] = lerp(targetFog[2], 1.0, lf);
+        }
+      } else {
+        this._lightning = 0;
+      }
+    } else {
+      this._lightning = 0;
+    }
+
+    // Smooth 2-second color transition (Sky.md Section 4.4)
+    const seasonTint = world.getSeason ? world.getSeason().tint : null;
+    if (seasonTint) {
+      for (let i = 0; i < 3; i++) {
+        targetZ[i] *= seasonTint[i];
+        targetFog[i] *= seasonTint[i];
+      }
+    }
+    const blend = Math.min(1, dtSky / 2.0);
+    for (let i = 0; i < 3; i++) {
+      this._skyZenith[i] = lerp(this._skyZenith[i], targetZ[i], blend);
+      this._skyFog[i] = lerp(this._skyFog[i], targetFog[i], blend);
+      this.zenith[i] = this._skyZenith[i];
+      this.fogColor[i] = this._skyFog[i];
+    }
+
+    this.sun = (clamp(cosA * 2 + 0.2, 0, 1) * 0.8 + 0.2) * sunScale;
     const far = Math.max(48, world.renderDist * 16 - 6);
-    this.fog = [far * 0.68, far];
+    this.fog[0] = far * this.settings.fogStart;
+    this.fog[1] = far;
     this.far = far;
     if (env.underwater === 1) {
       const wc = world.gen.climate.water(Math.floor(cam.x), Math.floor(cam.z));
       const k = 0.14 + 0.6 * dayF * env.eyeLight;
-      fog = [((wc >> 16) & 255) / 255 * k, ((wc >> 8) & 255) / 255 * k, (wc & 255) / 255 * k];
-      this.fog = [-4, 34 + 26 * env.eyeLight];
+      this.fogColor[0] = ((wc >> 16) & 255) / 255 * k;
+      this.fogColor[1] = ((wc >> 8) & 255) / 255 * k;
+      this.fogColor[2] = (wc & 255) / 255 * k;
+      this.fog[0] = -4;
+      this.fog[1] = 34 + 26 * env.eyeLight;
     } else if (env.underwater === 2) {
-      fog = [0.6, 0.1, 0.0];
-      this.fog = [0, 2.2];
+      this.fogColor[0] = 0.6; this.fogColor[1] = 0.1; this.fogColor[2] = 0.0;
+      this.fog[0] = 0; this.fog[1] = 2.2;
     }
-    this.fogColor = fog;
-    this.sunset = [0, 0, 0, 0];
-    if (Math.abs(cosA) <= 0.4) {
+    this.sunset[0] = 0; this.sunset[1] = 0; this.sunset[2] = 0; this.sunset[3] = 0;
+    if (Math.abs(cosA) <= 0.4 && !this._hideCelestial) {
       const f3 = (cosA / 0.4) * 0.5 + 0.5;
       let f4 = 1 - (1 - Math.sin(f3 * Math.PI)) * 0.99;
       f4 *= f4;
-      this.sunset = [f3 * 0.3 + 0.7, f3 * f3 * 0.7 + 0.2, 0.2, f4];
+      this.sunset[0] = f3 * 0.3 + 0.7;
+      this.sunset[1] = f3 * f3 * 0.7 + 0.2;
+      this.sunset[2] = 0.2;
+      this.sunset[3] = f4;
     }
     const sinA = Math.sin(ang * Math.PI * 2);
-    this.sunDir = [-sinA, cosA, 0];
-    this.starB = (() => { const f = clamp(1 - (cosA * 2 + 0.25), 0, 1); return f * f * 0.5; })();
+    this.sunDir[0] = -sinA; this.sunDir[1] = cosA; this.sunDir[2] = 0;
+    this.starB = this._hideCelestial ? 0 : (() => { const f = clamp(1 - (cosA * 2 + 0.25), 0, 1); return f * f * 0.5; })();
     this.celAngle = ang;
 
     // camera matrices (camera-relative: translation is handled per draw)
     const aspect = c.width / c.height;
     m4.perspective(this.proj, (cam.fov * Math.PI) / 180, aspect, 0.05, Math.max(far, 400) * 2);
+    // pure rotation matrix for infinite skybox/celestials (no view-bobbing translation)
+    const sv = m4.identity(this.tmp);
+    if (cam.roll) m4.rotZ(sv, sv, cam.roll);
+    m4.rotX(sv, sv, cam.pitch);
+    m4.rotY(sv, sv, cam.yaw + Math.PI);
+    m4.mul(this.skyVp, this.proj, sv);
+    m4.invert(this.skyInv, this.skyVp);
+
     const v = m4.identity(this.view);
     if (cam.roll) m4.rotZ(v, v, cam.roll);
     if (cam.bob) {
@@ -577,7 +790,9 @@ export class Renderer {
 
     const t = env.time;
     this.frames = [Math.floor(t / 2.5) % ANIM_FRAMES, Math.floor(t / 6) % ANIM_FRAMES, Math.floor(t / 1.2) % ANIM_FRAMES];
-    gl.clearColor(fog[0], fog[1], fog[2], 1);
+    if (piped) this.pipeline.bindScene();
+    if (env.transparentSky) gl.clearColor(0, 0, 0, 0);
+    else gl.clearColor(this.fogColor[0], this.fogColor[1], this.fogColor[2], 1);
     gl.depthMask(true);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
@@ -590,38 +805,42 @@ export class Renderer {
 
   drawSky() {
     const gl = this.gl, env = this.env;
-    if (env.underwater) return;
+    if (env.underwater || env.transparentSky) return;
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.disable(gl.CULL_FACE);
     const s = this.skyProg;
     gl.useProgram(s.p);
-    gl.uniformMatrix4fv(s.u.u_inv, false, this.inv);
+    gl.uniformMatrix4fv(s.u.u_inv, false, this.skyInv);
     gl.uniform3fv(s.u.u_zenith, this.zenith);
     gl.uniform3fv(s.u.u_horizon, this.fogColor);
     gl.uniform3fv(s.u.u_sunDir, this.sunDir);
     gl.uniform4fv(s.u.u_sunset, this.sunset);
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    // celestial bodies
-    this.useModel();
-    const p = this.modelProg;
-    gl.uniform2f(p.u.u_fog, 1e9, 2e9);
-    gl.uniform1f(p.u.u_alphaTest, 0.0);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-    const m = m4.identity(this.tmp);
-    m4.rotZ(m, m, this.celAngle * Math.PI * 2);
-    if (this.starB > 0.01) {
-      gl.bindTexture(gl.TEXTURE_2D, this.whiteTex);
-      this._drawModel(this.starMesh, m, [1, 1, 1, this.starB * 2], [1, 1, 1]);
+    // celestial bodies (hidden during precipitation in non-dry biomes per Sky.md)
+    if (!this._hideCelestial) {
+      this.useModel();
+      const p = this.modelProg;
+      gl.uniformMatrix4fv(p.u.u_vp, false, this.skyVp);
+      gl.uniform2f(p.u.u_fog, 1e9, 2e9);
+      gl.uniform1f(p.u.u_alphaTest, 0.0);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      const m = m4.identity(this.tmp);
+      m4.rotZ(m, m, this.celAngle * Math.PI * 2);
+      if (this.starB > 0.01) {
+        gl.bindTexture(gl.TEXTURE_2D, this.whiteTex);
+        this._drawModel(this.starMesh, m, [1, 1, 1, this.starB * 2], [1, 1, 1]);
+      }
+      gl.bindTexture(gl.TEXTURE_2D, this.sunTex);
+      this._drawModel(this.celestialMesh, m, [1, 1, 1, 1], [1, 1, 1]);
+      m4.rotZ(m, m, Math.PI);
+      gl.bindTexture(gl.TEXTURE_2D, this.moonTex);
+      this._drawModel(this.celestialMesh, m, [1, 1, 1, 1], [1, 1, 1]);
+      gl.disable(gl.BLEND);
+      gl.uniformMatrix4fv(p.u.u_vp, false, this.vp);
     }
-    gl.bindTexture(gl.TEXTURE_2D, this.sunTex);
-    this._drawModel(this.celestialMesh, m, [1, 1, 1, 1], [1, 1, 1]);
-    m4.rotZ(m, m, Math.PI);
-    gl.bindTexture(gl.TEXTURE_2D, this.moonTex);
-    this._drawModel(this.celestialMesh, m, [1, 1, 1, 1], [1, 1, 1]);
-    gl.disable(gl.BLEND);
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(true);
   }
@@ -637,9 +856,17 @@ export class Renderer {
     gl.uniform3fv(p.u.u_fogColor, this.fogColor);
     gl.uniform2fv(p.u.u_fog, this.fog);
     gl.uniform2f(p.u.u_lightOverride, -1, -1);
+    gl.uniform1f(p.u.u_heldLight, this.env.heldLight || 0);
     gl.uniform1f(p.u.u_fogDist, -1);
     gl.uniform4f(p.u.u_overlay, 0, 0, 0, 0);
     gl.uniform1f(p.u.u_alpha, 1);
+    gl.uniform4f(
+      p.u.u_colorCorrect,
+      this.settings.colorExposure ?? 1,
+      this.settings.colorContrast ?? 1,
+      this.settings.colorSaturation ?? 1,
+      this.settings.colorWarmth ?? 0
+    );
     this._boundModel = false;
     return p;
   }
@@ -651,15 +878,18 @@ export class Renderer {
       gl.disable(gl.BLEND);
       gl.enable(gl.CULL_FACE);
       gl.uniform1f(p.u.u_alphaTest, 0.5);
-      this.visible = [];
+      this.visible.length = 0;
       const maxD = (world.renderDist + 1) * 16;
+      const maxD2 = (maxD + 8) * (maxD + 8);
       for (const c of world.chunks.values()) {
         if (!c.mesh) continue;
         const ox = c.cx * 16 - cam.x, oz = c.cz * 16 - cam.z;
-        if (Math.abs(ox + 8) > maxD + 8 || Math.abs(oz + 8) > maxD + 8) continue;
+        const dx = ox + 8, dz = oz + 8;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > maxD2) continue;
         if (!this.frustum.box(ox, -cam.y, oz, ox + 16, WH - cam.y, oz + 16)) continue;
         this.visible.push(c);
-        c._d = (ox + 8) * (ox + 8) + (oz + 8) * (oz + 8);
+        c._d = d2;
       }
       this.visible.sort((a, b) => a._d - b._d);
       for (const c of this.visible) {
@@ -739,6 +969,15 @@ export class Renderer {
   }
   // draw any item (block or flat sprite) centred at the model origin, 1 unit in size
   drawItem(id, model, lightRaw, vp = this.vp) {
+    if (this.settings.better3dBooks && id === I.BOOK && this._book3dMesh) {
+      const gl = this.gl;
+      if (!this._boundModel) this.useModel();
+      if (vp !== this.vp) gl.uniformMatrix4fv(this.modelProg.u.u_vp, false, vp);
+      gl.bindTexture(gl.TEXTURE_2D, this.book3dTex);
+      this._drawModel(this._book3dMesh, model, [1, 1, 1, 1], lightRGB(lightRaw, this.sun, this.settings.gamma, this._light));
+      if (vp !== this.vp) gl.uniformMatrix4fv(this.modelProg.u.u_vp, false, this.vp);
+      return;
+    }
     if (this.isFlatItem(id)) {
       const mesh = this.flatMesh(id);
       const gl = this.gl;
@@ -749,7 +988,7 @@ export class Renderer {
       this._drawModel(mesh, model, [1, 1, 1, 1], lightRGB(lightRaw, this.sun, this.settings.gamma, this._light));
       gl.enable(gl.CULL_FACE);
       if (vp !== this.vp) gl.uniformMatrix4fv(this.modelProg.u.u_vp, false, this.vp);
-    } else if (id < 256 && blocks[id]) {
+    } else if (id < BLOCK_CAP && blocks[id]) {
       this.drawBlock(id, 0, model, lightRaw, 0, vp, vp !== this.vp ? 0 : null);
     }
   }
@@ -875,28 +1114,31 @@ export class Renderer {
 
   drawClouds() {
     const env = this.env;
-    if (!this.settings.clouds || env.underwater) return;
+    if (!this.settings.clouds || env.underwater || env.transparentSky) return;
     const gl = this.gl, cam = this.cam;
     const p = this.useModel();
-    gl.bindTexture(gl.TEXTURE_2D, this.whiteTex);
+    gl.bindTexture(gl.TEXTURE_2D, this.cloudTex);
     const dayF = clamp(Math.cos(this.celAngle * Math.PI * 2) * 2 + 0.5, 0, 1);
-    const col = [dayF * 0.9 + 0.1, dayF * 0.9 + 0.1, dayF * 0.85 + 0.15, 0.82];
-    gl.uniform2f(p.u.u_fog, 180, 420);
-    gl.uniform1f(p.u.u_alphaTest, 0.0);
+    const col = this._cloudCol;
+    col[0] = dayF * 0.88 + 0.12; col[1] = col[0]; col[2] = dayF * 0.85 + 0.15; col[3] = 0.9;
+    gl.uniform2f(p.u.u_fog, 160, 460);
+    gl.uniform1f(p.u.u_alphaTest, 0.01);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
     const S = this.cloudSize;
-    const scroll = env.time * 0.03;
+    const scroll = env.time * 0.04;
     const baseX = cam.x + scroll, baseZ = cam.z;
     const tx = Math.floor(baseX / S), tz = Math.floor(baseZ / S);
     const fx = baseX - tx * S, fz = baseZ - tz * S;
-    const y = 128.33 - cam.y;
+    const y = 130.0 - cam.y;
     gl.disable(gl.CULL_FACE);
     for (const ix of fx < S / 2 ? [-1, 0] : [0, 1]) for (const iz of fz < S / 2 ? [-1, 0] : [0, 1]) {
       const m = m4.identity(this.tmp);
       m4.translate(m, m, ix * S - fx, y, iz * S - fz);
       this._drawModel(this.cloudMesh, m, col, [1, 1, 1]);
     }
+    gl.depthMask(true);
     gl.enable(gl.CULL_FACE);
     gl.disable(gl.BLEND);
     gl.uniform2fv(p.u.u_fog, this.fog);

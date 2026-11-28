@@ -99,16 +99,159 @@ const painters = {};
 const cache = new Map();
 const T = (name, fn) => (painters[name] = fn);
 
+// Procedural palette + pattern synthesis for extended voxel catalog (100% original math art)
+function _pickMatColor(name, r) {
+  const n = name.toLowerCase();
+  if (n.includes('oxidized_copper')) return 0x4aa68a;
+  if (n.includes('weathered_copper')) return 0x5c9678;
+  if (n.includes('exposed_copper')) return 0x99705b;
+  if (n.includes('copper')) return 0xc86b42;
+  if (n.includes('amethyst')) return 0x8a58c8;
+  if (n.includes('deepslate')) return 0x4a4b52;
+  if (n.includes('tuff')) return 0x6a6c61;
+  if (n.includes('dark_prismarine')) return 0x2e4c42;
+  if (n.includes('prismarine')) return 0x58988b;
+  if (n.includes('cherry')) return 0xdc99ac;
+  if (n.includes('bamboo')) return 0xbda94d;
+  if (n.includes('mangrove')) return 0x732d27;
+  if (n.includes('acacia')) return 0xa85b33;
+  if (n.includes('jungle')) return 0x9c6e49;
+  if (n.includes('spruce')) return 0x6b4d31;
+  if (n.includes('birch')) return 0xc2b278;
+  if (n.includes('crimson')) return 0x732d4b;
+  if (n.includes('warped')) return 0x2a7d79;
+  if (n.includes('blackstone') || n.includes('basalt')) return 0x35343a;
+  if (n.includes('quartz') || n.includes('calcite') || n.includes('bone')) return 0xe8e3d9;
+  if (n.includes('red_sand') || n.includes('red_nether')) return 0xa44b28;
+  if (n.includes('sand')) return 0xdccfa0;
+  if (n.includes('terracotta')) return 0x975a43;
+  if (n.includes('mud')) return 0x3d383b;
+  if (n.includes('moss') || n.includes('azalea')) return 0x527a34;
+  if (n.includes('sculk')) return 0x0e252e;
+  if (n.includes('honey')) return 0xe49d28;
+  if (n.includes('emerald')) return 0x2ec862;
+  if (n.includes('diamond')) return 0x4dd8d8;
+  if (n.includes('redstone')) return 0xb82218;
+  if (n.includes('lapis')) return 0x2648a8;
+  if (n.includes('gold')) return 0xe8be36;
+  if (n.includes('iron') || n.includes('chain') || n.includes('hopper')) return 0xc4c6cc;
+  if (n.includes('white')) return 0xe8ecee;
+  if (n.includes('orange')) return 0xe87b24;
+  if (n.includes('magenta')) return 0xc24eb8;
+  if (n.includes('light_blue')) return 0x62addc;
+  if (n.includes('yellow')) return 0xe6c838;
+  if (n.includes('lime')) return 0x76c42e;
+  if (n.includes('pink')) return 0xe894b0;
+  if (n.includes('light_gray')) return 0x9aa0a4;
+  if (n.includes('gray')) return 0x4f5458;
+  if (n.includes('cyan')) return 0x2c8a9c;
+  if (n.includes('purple')) return 0x7e34ad;
+  if (n.includes('blue')) return 0x344ea6;
+  if (n.includes('brown')) return 0x784c2c;
+  if (n.includes('green')) return 0x4c7828;
+  if (n.includes('red')) return 0xa82a2a;
+  if (n.includes('black')) return 0x222328;
+  return ((0x58 + ((r() * 0x58) | 0)) << 16) | ((0x58 + ((r() * 0x58) | 0)) << 8) | (0x58 + ((r() * 0x58) | 0));
+}
+
+function _paintProceduralFallback(im, name, r) {
+  const n = name.toLowerCase();
+  const base = _pickMatColor(n, r);
+  if (n.includes('grate') || n.includes('bars')) {
+    im.each((x, y) => {
+      const frame = x === 0 || y === 0 || x === 15 || y === 15 || x % 4 === 0 || y % 4 === 0;
+      return frame ? mul(base, 0.9 + r() * 0.16) : -1;
+    });
+    return;
+  }
+  if (n.includes('leaves')) {
+    im.each(() => (r() < 0.24 ? -1 : mul(base, 0.78 + r() * 0.34)));
+    return;
+  }
+  if (n.includes('rail')) {
+    im.each((x, y) => {
+      if (x === 3 || x === 12) return mul(0xb8bcc4, 0.9 + r() * 0.16);
+      if ((y & 3) === 1 && x >= 2 && x <= 13) return mul(0x7d5530, 0.88 + r() * 0.2);
+      return -1;
+    });
+    return;
+  }
+  if (n.includes('sapling') || n.includes('bluet') || n.includes('tulip') || n.includes('orchid') || n.includes('lily') || n.includes('cornflower') || n.includes('coral') || n.includes('fern') || n.includes('amethyst_cluster') || n.includes('bamboo_stalk')) {
+    im.each((x, y) => {
+      const stem = (x === 7 || x === 8) && y >= 6 && y <= 15;
+      const head = Math.abs(x - 7.5) + Math.abs(y - 5.5) <= 4.2 && y <= 9;
+      if (head) return mul(base, 0.9 + r() * 0.22);
+      if (stem) return mul(n.includes('amethyst') ? base : 0x4f8a36, 0.9 + r() * 0.15);
+      return -1;
+    });
+    return;
+  }
+  if (n.includes('glass')) {
+    const hl = mix(base, 0xffffff, 0.45);
+    const edgeCol = mul(base, 0.95);
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        if (x === 0 || y === 0 || x === 15 || y === 15) im.set(x, y, edgeCol, 255);
+        else if ((x === 3 && y === 3) || (x === 4 && y === 2) || (x === 12 && y === 12)) im.set(x, y, hl, 220);
+        else im.set(x, y, base, 115);
+      }
+    }
+    return;
+  }
+  if (n.includes('brick') || n.includes('tile')) {
+    im.each((x, y) => {
+      const row = y >> 2;
+      const mortar = (y & 3) === 0 || ((x + (row & 1) * 4) & 7) === 0;
+      return mortar ? mul(base, 0.65) : mul(base, 0.92 + r() * 0.18);
+    });
+    return;
+  }
+  if (n.includes('plank') || n.includes('shelf') || n.includes('door') || n.includes('trapdoor')) {
+    im.each((x, y) => {
+      const seam = (y & 3) === 0 || ((x + (y >> 2) * 5) & 15) === 0;
+      const grain = (x & 3) === 1 ? 0.95 : 1.02;
+      return mul(base, (seam ? 0.7 : 0.92 + r() * 0.12) * grain);
+    });
+    return;
+  }
+  if (n.includes('log_top') || n.includes('stem_top')) {
+    im.each((x, y) => {
+      const ring = Math.max(Math.abs(x - 7.5), Math.abs(y - 7.5));
+      if (ring >= 6.5) return mul(base, 0.52);
+      return mul(base, (ring | 0) % 2 === 0 ? 1.08 : 0.92);
+    });
+    return;
+  }
+  if (n.includes('log') || n.includes('stem')) {
+    im.each((x) => mul(base, (x & 1) === 0 ? 0.72 + r() * 0.12 : 0.62 + r() * 0.1));
+    return;
+  }
+  if (n.includes('bulb') || n.includes('lantern')) {
+    im.each((x, y) => {
+      const core = Math.abs(x - 7.5) <= 3.5 && Math.abs(y - 7.5) <= 3.5;
+      return core ? mix(base, 0xfff4b0, 0.75) : mul(base, (x === 0 || y === 0 || x === 15 || y === 15) ? 0.65 : 0.9);
+    });
+    return;
+  }
+  if (n.includes('polished') || n.includes('chiseled') || n.includes('cut_')) {
+    im.each((x, y) => {
+      const edge = x === 0 || y === 0 || x === 15 || y === 15;
+      const ch = n.includes('chiseled') && ((x === 4 || x === 11 || y === 4 || y === 11) && x >= 4 && x <= 11 && y >= 4 && y <= 11);
+      return mul(base, edge || ch ? 0.76 : 0.95 + r() * 0.1);
+    });
+    return;
+  }
+  im.each((x, y) => mul(base, (x === 0 || y === 0 || x === 15 || y === 15) ? 0.86 : 0.9 + r() * 0.2));
+}
+
 export function getTex(name) {
   let im = cache.get(name);
   if (im) return im;
   im = new Img();
   const fn = painters[name];
-  if (fn) fn(im, mulberry32(hashStr(name) ^ 0x9e3779b9));
-  else {
-    console.warn('missing texture painter:', name);
-    im.each((x, y) => ((x >> 2) + (y >> 2)) & 1 ? 0xff00ff : 0x000000);
-  }
+  const r = mulberry32(hashStr(name) ^ 0x9e3779b9);
+  if (fn) fn(im, r);
+  else _paintProceduralFallback(im, name, r);
   cache.set(name, im);
   return im;
 }
@@ -133,9 +276,12 @@ const noisy = (pal, sx, sy, rnd, bias = 0) => (im, r) => {
 };
 
 T('stone', (im, r) => {
-  const n = tnoise(r, 4, 6), n2 = tnoise(r, 8, 8);
-  const pal = [0x6c6c6c, 0x747474, 0x7b7b7b, 0x7f7f7f, 0x7f7f7f, 0x868686, 0x8e8e8e];
-  im.each((x, y) => pick(pal, n(x, y) * 0.5 + n2(x, y) * 0.28 + r() * 0.22));
+  const n = tnoise(r, 4, 7), n2 = tnoise(r, 8, 8);
+  const pal = [0x686a6e, 0x717478, 0x7a7d82, 0x82858a, 0x898c91, 0x92959a];
+  im.each((x, y) => {
+    const strata = ((y & 3) === 0 && n(x, y) > 0.55) ? -0.14 : 0;
+    return pick(pal, n(x, y) * 0.45 + n2(x, y) * 0.35 + r() * 0.2 + strata);
+  });
 });
 T('dirt', (im, r) => {
   const n = tnoise(r, 6, 6);
@@ -181,10 +327,10 @@ function cells(im, r, grid, jitter, fn) {
   });
 }
 const cobblePainter = (im, r) => {
-  const pal = [0x646464, 0x6f6f6f, 0x7a7a7a, 0x858585, 0x909090, 0x9b9b9b, 0xa5a5a5];
-  cells(im, r, 3, 0.75, (d1, d2, p, ox, oy) => {
-    if (d2 - d1 < 1.25) return r() < 0.35 ? 0x5c5c5c : 0x525252;
-    return pick(pal, 0.3 + p[2] * 0.3 + (-ox - oy * 1.2) * 0.055 + (r() - 0.5) * 0.14);
+  const pal = [0x5e6064, 0x6b6d72, 0x777a7f, 0x84878c, 0x919499, 0x9fa2a7, 0xadafb4];
+  cells(im, r, 3, 0.72, (d1, d2, p, ox, oy) => {
+    if (d2 - d1 < 1.15) return r() < 0.35 ? 0x4b4d50 : 0x424447;
+    return pick(pal, 0.32 + p[2] * 0.28 + (-ox - oy * 1.25) * 0.065 + (r() - 0.5) * 0.12);
   });
 };
 T('cobblestone', cobblePainter);
@@ -387,15 +533,18 @@ const stoneBricks = (im, r) => {
 };
 T('stone_bricks', stoneBricks);
 T('mossy_stone_bricks', mossify('stone_bricks'));
-T('glass', (im) => {
+const drawGlass = (im, mask = 0) => {
+  const top = !(mask & 1), right = !(mask & 2), bottom = !(mask & 4), left = !(mask & 8);
   im.each((x, y) => {
-    if (x === 0 || y === 0) return 0xe8f8fb;
-    if (x === 15 || y === 15) return 0xa7c9cf;
+    if ((top && y === 0) || (left && x === 0)) return 0xe8f8fb;
+    if ((bottom && y === 15) || (right && x === 15)) return 0xa7c9cf;
     if ((x === 3 && y === 5) || (x === 4 && y === 4) || (x === 5 && y === 3) || (x === 4 && y === 7) || (x === 5 && y === 6)) return 0xe0f6fa;
     if ((x === 11 && y === 11) || (x === 12 && y === 10) || (x === 10 && y === 12)) return 0xcdeaf0;
     return -1;
   });
-});
+};
+T('glass', (im) => drawGlass(im, 0));
+for (let m = 0; m < 16; m++) T('glass_ctm_' + m, (im) => drawGlass(im, m));
 T('tnt_side', (im, r) => {
   im.each((x, y) => {
     if (y >= 5 && y <= 10) return y === 5 || y === 10 ? 0xcfcfcf : 0xeeeeee;
@@ -988,6 +1137,75 @@ const drum = (pal) => (im) => sprite(im, [
 ], pal);
 T('item_chicken', drum({ k: 0x8a5a4a, M: 0xf5c8b0, L: 0xffe8d8, d: 0xe0a088, W: 0xf2f2e6 }));
 T('item_cooked_chicken', drum({ k: 0x4a2a10, M: 0xc8843a, L: 0xe8b060, d: 0x9a5a22, W: 0xf2f2e6 }));
+T('lever', (im) => sprite(im, [
+  '', '', '', '', '.......rr.......', '......rRRr......', '......rRRr......', '.......sS.......', '.......sS.......', '.......sS.......', '.....cccccc.....', '....cCCCCCCc....', '....cCCCCCCc....', '....cccccccc....',
+], { r: 0x601010, R: 0xc02020, s: 0x4b3519, S: 0x866232, c: 0x4a4a4a, C: 0x7c7c7c }));
+T('stone_button', (im) => {
+  im.each((x, y) => (x >= 4 && x <= 11 && y >= 6 && y <= 11 ? (x === 4 || y === 6 ? 0xa0a0a0 : x === 11 || y === 11 ? 0x555555 : 0x7c7c7c) : 0x00000000));
+});
+T('pressure_plate', (im) => {
+  im.each((x, y) => (x >= 1 && x <= 14 && y >= 1 && y <= 14 ? (x === 1 || y === 1 ? 0xc49c5a : x === 14 || y === 14 ? 0x6b4f26 : 0xa07a42) : 0x00000000));
+});
+T('redstone_wire', (im) => {
+  im.each((x, y) => {
+    const on = (x >= 6 && x <= 9) || (y >= 6 && y <= 9);
+    return on ? ((x + y) % 3 === 0 ? 0xff4030 : 0xb01008) : 0x00000000;
+  });
+});
+T('redstone_lamp', (im) => {
+  im.each((x, y) => {
+    const edge = x === 0 || y === 0 || x === 15 || y === 15;
+    const cross = Math.abs(x - y) <= 1 || Math.abs(x + y - 15) <= 1;
+    return edge ? 0x3b2416 : cross ? 0x52321e : 0x7a4b2a;
+  });
+});
+T('redstone_lamp_on', (im) => {
+  im.each((x, y) => {
+    const edge = x === 0 || y === 0 || x === 15 || y === 15;
+    const cross = Math.abs(x - y) <= 1 || Math.abs(x + y - 15) <= 1;
+    return edge ? 0x8a5a18 : cross ? 0xd89630 : 0xffdf78;
+  });
+});
+T('piston_top', (im) => {
+  im.each((x, y) => {
+    const border = x === 0 || y === 0 || x === 15 || y === 15;
+    const inner = x >= 4 && x <= 11 && y >= 4 && y <= 11;
+    return border ? 0x5a3a14 : inner ? 0x906830 : 0xa47838;
+  });
+});
+T('piston_top_sticky', (im) => {
+  im.each((x, y) => {
+    const border = x === 0 || y === 0 || x === 15 || y === 15;
+    const slime = Math.hypot(x - 7.5, y - 7.5) < 4.2;
+    return slime ? 0x6bb846 : border ? 0x5a3a14 : 0xa47838;
+  });
+});
+T('piston_side', (im) => {
+  im.each((x, y) => {
+    if (y < 4) return (x === 0 || x === 15 || y === 0) ? 0x5a3a14 : 0xa47838;
+    const c = (x ^ y * 3) & 7;
+    return c > 4 ? 0x7a7a7a : c > 2 ? 0x646464 : 0x525252;
+  });
+});
+T('repeater', (im) => {
+  im.each((x, y) => {
+    const base = (x >= 1 && x <= 14 && y >= 1 && y <= 14);
+    if (!base) return 0x00000000;
+    const torch1 = (x >= 7 && x <= 8 && y >= 3 && y <= 5);
+    const torch2 = (x >= 7 && x <= 8 && y >= 10 && y <= 12);
+    if (torch1 || torch2) return 0xff3b24;
+    return (x === 1 || y === 1) ? 0x909090 : (x === 14 || y === 14) ? 0x484848 : 0x707070;
+  });
+});
+T('item_repeater', (im) => sprite(im, [
+  '', '', '...ssssssssss...', '..sTTssssssTTs..', '..sTTssssssTTs..', '.sTTTssssssTTTs.', '.ssssssssssssss.', '.ssssssssssssss.', '.ssssssssssssss.', '..sRRssssssRRs..', '..sRRssssssRRs..', '...ssssssssss...',
+], { s: 0x757575, T: 0xff3820, R: 0xcc2010 }));
+T('item_shield', (im) => sprite(im, [
+  '..bbbbbbbbbbbb..', '.bIIIIIIIIIIIIb.', '.bIWWWWIIWWWIb.', '.bIWWWWIIWWWIb.', '.bIWWWWIIWWWIb.', '.bIIIIIIIIIIIIb.', '.bIWWWWIIWWWIb.', '.bIWWWWIIWWWIb.', '..bIIIIIIIIIIb..', '..bIWWWWWWWIb...', '...bIIIIIIIIb...', '...bIWWWWWIb....', '....bIIIIIIb....', '.....bIIIIb.....', '......bIIb......', '.......bb.......',
+], { b: 0x3a3a3a, I: 0xcccccc, W: 0x8a582c }));
+T('item_boat', (im) => sprite(im, [
+  '', '', '', '', '', '', '..p..........p..', '..pP........Pp..', '..pPPppppppPPp..', '...pPPPPPPPPp...', '....pPPPPPPp....', '.....pppppp.....',
+], { p: 0x5a3a14, P: 0xa07a42 }));
 const bucket = (fill, fill2) => (im) => sprite(im, [
   '', '', '', '..kkkkkkkkkkkk..', '.kLLffffffffLGk.', '.kGLffFFffffGGk.', '..kGLLLLLLGGGk..', '..kGLGGGGGGGDk..', '..kGLGGGGGGGDk..', '...kLGGGGGGDk...', '...kLGGGGGGDk...', '...kGGGGGGDDk...', '....kGGGDDDk....', '....kkkkkkkk....',
 ], { k: 0x3a3a3a, L: 0xf5f5f5, G: 0xc0c0c0, D: 0x8a8a8a, f: fill, F: fill2 });
@@ -1052,21 +1270,129 @@ export function moonImage() {
   return im;
 }
 
+// New blocks & items found in resource pack (procedural fallbacks)
+T('amethyst_block', (im, r) => im.each((x, y) => pick([0x6b3fa0, 0x8552bf, 0xa26ee0, 0xc495f5], ((x + y) % 5 === 0 ? 0.85 : r()))));
+T('deepslate', (im, r) => im.each((x, y) => pick([0x36363c, 0x42424a, 0x4e4e56, 0x5a5a64], (y & 1 ? 0.25 : 0.65) * r() + 0.15)));
+T('copper_block', (im, r) => im.each((x, y) => (x === 0 || y === 0 || x === 15 || y === 15) ? 0x9c4e32 : pick([0xb86240, 0xc9704b, 0xd8825b], r())));
+T('basalt_top', (im, r) => im.each((x, y) => pick([0x3e3e44, 0x4b4b52, 0x5a5a62], r())));
+T('basalt_side', (im, r) => im.each((x) => pick([0x3a3a40, 0x484850, 0x56565e], ((x & 3) === 0 ? 0.2 : 0.7) * r())));
+T('cherry_planks', planks(0xe4b2be));
+T('bamboo_planks', planks(0xc9b355));
+T('barrel_top', (im) => { im.blit(getTex('planks_spruce')); im.each((x, y, c) => (x === 0 || y === 0 || x === 15 || y === 15 || (x === 7 && y === 4)) ? 0x3a2a1a : c); });
+T('barrel_bottom', (im) => im.blit(getTex('planks_spruce')));
+T('barrel_side', (im) => { im.blit(getTex('planks_spruce')); for (let x = 0; x < 16; x++) { im.set(x, 3, 0x4b4f54); im.set(x, 12, 0x4b4f54); } });
+T('lantern', (im) => sprite(im, [
+  '.GGGG......ccc..', '.GGGG......c.c..', 'GGGGGG.....ccc..', 'GFFFFG..........', 'GFFFFG..........', 'GFFFFG..........', 'GFFFFG..........', 'GFFFFG..........', 'GGGGGG..........', 'GGGGGG..........', 'GkkkkG.....ccc..', 'GkkkkG.....c.c..', 'GkkkkG..........', 'GkkkkG..........', 'GGGGGG..........',
+], { G: 0x3b424c, F: 0xffd058, k: 0x282d34, c: 0x565e68 }));
+T('item_lantern', (im) => sprite(im, ['', '', '......kkkk......', '.......kk.......', '.....kkkkkk.....', '....kGGGGGGk....', '....kGFFFFGk....', '....kGFFFFGk....', '....kGFFFFGk....', '....kGGGGGGk....', '.....kkkkkk.....'], { k: 0x2a2e33, G: 0x4a5058, F: 0xffd058 }));
+T('missing_block', (im) => im.each((x, y) => ((x >> 3) ^ (y >> 3)) & 1 ? 0xf800f8 : 0x101010));
+T('prismarine', (im, r) => im.each((x, y) => pick([0x3a7a6e, 0x4b9485, 0x5eb09c, 0x72c8b0], r())));
+T('campfire_log_lit', (im) => sprite(im, ['', '', '', '', '.......ff.......', '......fFFf......', '.....fFFFFf.....', '....kBBBBBBk....', '...kBBBBBBBBk...', '....kkkkkkkk....'], { f: 0xe8641a, F: 0xffd24a, B: 0x6b4423, k: 0x3a2410 }));
+T('item_amethyst_shard', (im) => sprite(im, ['', '', '.......kk.......', '......kLLk......', '.....kLMMLk.....', '....kLMMMMk.....', '....kMMMMDk.....', '.....kMMDk......', '......kDk.......', '.......k........'], { k: 0x3b185f, L: 0xe6b8ff, M: 0xa65ee6, D: 0x6b32a8 }));
+T('item_copper_ingot', (im) => sprite(im, ['', '', '', '.....kkkkkk.....', '...kkLLLLLLkk...', '..kLLMMMMMMMDk..', '..kMMMMMMMMDDk..', '...kkDDDDDDkk...', '.....kkkkkk.....'], { k: 0x4a2010, L: 0xe89870, M: 0xc86b42, D: 0x904424 }));
+T('item_baked_potato', (im) => sprite(im, ['', '', '', '....kkkkkk......', '..kkLLLLLLkk....', '.kLLMMMMMMMDk...', '.kMMMMMMMMDDk...', '..kkDDDDDDkk....', '....kkkkkk......'], { k: 0x4a2a10, L: 0xe8c468, M: 0xc8923a, D: 0x8a5a20 }));
+T('item_beetroot', (im) => sprite(im, ['', '', '......gggg......', '.....gGGGGg.....', '.....kRRRRk.....', '....kRRMMRRk....', '....kRRRRRRk....', '.....kRRRRk.....', '......kRRk......', '.......kk.......'], { g: 0x2e6b1e, G: 0x4ca832, k: 0x4a1018, R: 0x9e2230, M: 0xc83a4a }));
+
+export function resetTextures() {
+  cache.clear();
+}
+
+function _applyImgToTex(ctx, img, name) {
+  ctx.clearRect(0, 0, S, S);
+  const frame = Math.min(img.width, img.height);
+  ctx.drawImage(img, 0, 0, frame, frame, 0, 0, S, S);
+  const px = ctx.getImageData(0, 0, S, S).data;
+  getTex(name).d.set(px);
+}
+
+export function loadFolderPack(fileList, onReady, extraNames = []) {
+  if (typeof Image === 'undefined' || typeof document === 'undefined' || !fileList) return;
+  const byRel = new Map();
+  for (const f of fileList) {
+    const p = (f.webkitRelativePath || f.name || '').replace(/\\/g, '/').toLowerCase();
+    const idx = p.indexOf('textures/');
+    const rel = idx >= 0 ? p.slice(idx + 'textures/'.length) : p;
+    if (rel.endsWith('.png')) byRel.set(rel, f);
+  }
+  const c = document.createElement('canvas');
+  c.width = S; c.height = S;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = false;
+  const names = [...new Set([...Object.keys(painters), ...extraNames])];
+  let pending = 0;
+  let loaded = 0;
+  const doneOne = () => {
+    if (--pending === 0 && onReady) onReady(loaded);
+  };
+  for (const name of names) {
+    if (name.startsWith('glass_ctm_') || name.startsWith('p_') || name.startsWith('crack_')) continue;
+    const rel = (name.startsWith('item_') ? `item/${name.slice(5)}.png` : `block/${name}.png`).toLowerCase();
+    const file = byRel.get(rel) || byRel.get(`${name.toLowerCase()}.png`);
+    if (!file) continue;
+    pending++;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try { _applyImgToTex(ctx, img, name); loaded++; } catch (e) { /* ignore */ }
+      URL.revokeObjectURL(url);
+      doneOne();
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); doneOne(); };
+    img.src = url;
+  }
+  if (pending === 0 && onReady) onReady(0);
+}
+
 // ============================ packing ===============================================
 // RGBA data for the block array texture (one 16x16 layer per TEX entry).
+const _packTmp = new Uint8ClampedArray(S * S * 4);
 export function buildArrayData() {
-  const out = new Uint8Array(TEX.length * S * S * 4);
-  TEX.forEach((name, layer) => {
-    const im = getTex(name);
-    const d = new Uint8ClampedArray(im.d);
-    // give fully transparent texels the average opaque colour so mipmaps don't darken edges
+  const stride = S * S * 4;
+  const out = new Uint8Array(TEX.length * stride);
+  for (let layer = 0; layer < TEX.length; layer++) {
+    const src = getTex(TEX[layer]).d;
+    const off = layer * stride;
     let r = 0, g = 0, b = 0, n = 0;
-    for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0) { r += d[i]; g += d[i + 1]; b += d[i + 2]; n++; }
+    for (let i = 0; i < stride; i += 4) if (src[i + 3] > 0) { r += src[i]; g += src[i + 1]; b += src[i + 2]; n++; }
     if (n > 0 && n < S * S) {
+      _packTmp.set(src);
       r = (r / n) | 0; g = (g / n) | 0; b = (b / n) | 0;
-      for (let i = 0; i < d.length; i += 4) if (d[i + 3] === 0) { d[i] = r; d[i + 1] = g; d[i + 2] = b; }
+      for (let i = 0; i < stride; i += 4) if (_packTmp[i + 3] === 0) { _packTmp[i] = r; _packTmp[i + 1] = g; _packTmp[i + 2] = b; }
+      out.set(_packTmp, off);
+    } else {
+      out.set(src, off);
     }
-    out.set(d, layer * S * S * 4);
-  });
+  }
   return out;
 }
+
+// Built-in example mod textures (mod_ruby_*)
+T('mod_ruby_ruby', (im) => {
+  im.each(() => 0x00000000);
+  const p = { R: 0xd81828, H: 0xff8899, D: 0x8a0814, L: 0xff4455 };
+  sprite(im, [
+    '....RRRR....',
+    '..RRHHHLRR..',
+    '.RHHLLLLLDR.',
+    '.RHLRRRRRLD.',
+    '.RLRRRRRRDD.',
+    '.RDRRRRRDDD.',
+    '..RDRRRDDR..',
+    '...RDDDDR...',
+    '....RRRR....',
+  ], p, 2, 3);
+});
+T('mod_ruby_ruby_ore', (im, r) => {
+  getTex('stone').d.forEach((v, i) => (im.d[i] = v));
+  const spots = [[3, 4], [4, 4], [4, 5], [10, 3], [11, 3], [11, 4], [6, 10], [7, 10], [7, 11], [12, 12], [11, 12]];
+  for (const [x, y] of spots) im.px(x, y, r() < 0.35 ? 0xff6677 : 0xc81020);
+});
+T('mod_ruby_ruby_block', (im, r) => {
+  im.each((x, y) => {
+    const edge = x === 0 || y === 0 || x === 15 || y === 15;
+    const inner = x === 1 || y === 1 || x === 14 || y === 14;
+    if (edge) return 0x800a14;
+    if (inner) return 0xff5566;
+    return mul(0xc81426, 0.92 + r() * 0.16);
+  });
+});

@@ -1,0 +1,10 @@
+{
+  "id": "ruby",
+  "name": "Ruby Gems & Ore",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "main.js",
+  "description": "Example mod registering Ruby Ore block, Ruby item, block drops, and crafting/smelting recipes.",
+  "author": "MossCraft Examples",
+  "permissions": ["recipes", "player.write"]
+}

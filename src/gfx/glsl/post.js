@@ -1,0 +1,178 @@
+// The "final" pass: one full-screen triangle that reads the offscreen scene (plus bloom) and writes
+// the picture the player sees. The colour maths is mirrored in src/gfx/grading.js for testing.
+//
+// Defines (added by the variant manager):
+//   SHADER_FXAA          smooth jagged edges
+//   SHADER_BLOOM_MIPS n  add the bloom texture (u_bloom) before tone mapping
+
+export const POST_VS = `#version 300 es
+out vec2 v_uv;
+void main() {
+  vec2 p = vec2(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0);
+  v_uv = p * 0.5 + 0.5;
+  gl_Position = vec4(p, 0.0, 1.0);
+}`;
+
+export const POST_FS = `#version 300 es
+precision highp float;
+uniform sampler2D u_scene;
+#ifdef SHADER_BLOOM_MIPS
+uniform sampler2D u_bloom;
+uniform float u_bloomStrength;
+#endif
+uniform vec2 u_px;          // size of one scene pixel in uv units
+uniform float u_exposure;
+uniform float u_contrast;
+uniform float u_saturation;
+uniform float u_vignette;
+in vec2 v_uv;
+out vec4 o;
+
+const float KNEE = 0.85;
+
+vec3 toneMap(vec3 x) {
+  vec3 e = x * u_exposure;
+  return min(e, vec3(KNEE)) + (1.0 - KNEE) * (1.0 - exp(-max(e - KNEE, 0.0) / (1.0 - KNEE)));
+}
+vec3 grade(vec3 c) {
+  c = (c - 0.5) * u_contrast + 0.5;
+  float l = dot(c, vec3(0.299, 0.587, 0.114));
+  return clamp(mix(vec3(l), c, u_saturation), 0.0, 1.0);
+}
+#ifdef SHADER_DOF
+uniform sampler2D u_depth;
+uniform vec4 u_dof;      // x=focusDist, y=aperture, z=maxBlur, w=far
+uniform float u_dofBokeh;
+float linDepth(float d) {
+  float z = d * 2.0 - 1.0;
+  return (2.0 * 0.05 * u_dof.w) / max(0.0001, u_dof.w + 0.05 - z * (u_dof.w - 0.05));
+}
+float calcCoC(vec2 uv) {
+  float dist = linDepth(texture(u_depth, uv).r);
+  return clamp(abs(dist - u_dof.x) / max(0.5, u_dof.x) * u_dof.y, 0.0, 1.0) * u_dof.z;
+}
+#endif
+
+vec3 shade(vec2 uv) {
+#ifdef SHADER_DOF
+  float coc = calcCoC(uv);
+  vec3 c;
+  if (coc > 0.002) {
+    vec3 acc = vec3(0.0);
+    float wsum = 0.0;
+    vec2 rad = coc * u_px * 10.0;
+    for (int i = 0; i < 12; i++) {
+      float ang = float(i) * 2.3999632;
+      float r = sqrt((float(i) + 0.5) / 12.0);
+      vec2 suv = clamp(uv + vec2(cos(ang), sin(ang)) * r * rad, vec2(0.0), vec2(1.0));
+      vec3 s = texture(u_scene, suv).rgb;
+      float w = 1.0 + u_dofBokeh * smoothstep(0.7, 1.3, dot(s, vec3(0.299, 0.587, 0.114)));
+      acc += s * w;
+      wsum += w;
+    }
+    c = mix(texture(u_scene, uv).rgb, acc / max(0.001, wsum), clamp(coc * 1.4, 0.0, 1.0));
+  } else {
+    c = texture(u_scene, uv).rgb;
+  }
+#else
+  vec3 c = texture(u_scene, uv).rgb;
+#endif
+#ifdef SHADER_BLOOM_MIPS
+  c += texture(u_bloom, uv).rgb * u_bloomStrength;
+#endif
+  return grade(toneMap(c));
+}
+
+#ifdef SHADER_PHOTO_FX
+uniform vec4 u_photoFx;  // x=filterIdx, y=intensity, z=grain, w=aberration
+uniform float u_letterbox;
+vec3 applyRdr2Filter(vec3 c, int fid) {
+  float lum = dot(c, vec3(0.299, 0.587, 0.114));
+  if (fid == 1) { // Charcoal (high-contrast monochrome chiaroscuro)
+    float m = smoothstep(0.08, 0.92, lum);
+    return vec3(pow(m, 1.15) * 0.96);
+  }
+  if (fid == 2) { // Silver Gelatin
+    return clamp(vec3(lum) * 1.1 - 0.04, 0.0, 1.0);
+  }
+  if (fid == 3) { // Tintype (1899 warm sepia plate)
+    vec3 sep = vec3(lum * 1.07 + 0.05, lum * 0.88 + 0.01, lum * 0.64);
+    return clamp(mix(vec3(lum), sep, 0.92), 0.0, 1.0);
+  }
+  if (fid == 4) { // Red Pass (RDR2 selective crimson)
+    float redAmt = smoothstep(0.12, 0.36, c.r - max(c.g, c.b));
+    return mix(vec3(lum * 0.85), c * vec3(1.18, 0.92, 0.92), redAmt);
+  }
+  if (fid == 5) { // Kill Cam (amber highlight + deep emerald shadow)
+    vec3 sh = vec3(lum * 0.72, lum * 0.94, lum * 0.78);
+    vec3 hi = vec3(lum * 1.18, lum * 0.92, lum * 0.55);
+    return clamp(mix(sh, hi, smoothstep(0.25, 0.82, lum)), 0.0, 1.0);
+  }
+  if (fid == 6) { // Golden Hour
+    return clamp(c * vec3(1.18, 1.02, 0.80) + vec3(0.03, 0.01, 0.0), 0.0, 1.0);
+  }
+  if (fid == 7) { // Western Noir
+    float n = clamp((lum - 0.5) * 1.55 + 0.5, 0.0, 1.0);
+    return vec3(n * 0.92, n * 0.96, min(1.0, n * 1.04));
+  }
+  return c;
+}
+#endif
+
+#ifdef SHADER_FXAA
+// A compact FXAA: it only touches pixels on strong luminance edges, so flat colours and the blocky
+// texture detail stay crisp while jagged silhouettes are smoothed.
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+vec3 fxaa(vec2 uv) {
+  vec3 m  = shade(uv);
+  vec3 nw = shade(uv + vec2(-1.0, -1.0) * u_px);
+  vec3 ne = shade(uv + vec2( 1.0, -1.0) * u_px);
+  vec3 sw = shade(uv + vec2(-1.0,  1.0) * u_px);
+  vec3 se = shade(uv + vec2( 1.0,  1.0) * u_px);
+  float lM = luma(m), lNW = luma(nw), lNE = luma(ne), lSW = luma(sw), lSE = luma(se);
+  float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+  float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+  // flat area or weak edge: leave the pixel alone
+  if (lMax - lMin < max(0.0625, lMax * 0.2)) return m;
+  vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+  float reduce = max((lNW + lNE + lSW + lSE) * 0.03125, 1.0 / 128.0);
+  float rcp = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
+  dir = clamp(dir * rcp, vec2(-4.0), vec2(4.0)) * u_px;
+  vec3 a = 0.5 * (shade(uv + dir * (1.0 / 3.0 - 0.5)) + shade(uv + dir * (2.0 / 3.0 - 0.5)));
+  vec3 b = a * 0.5 + 0.25 * (shade(uv + dir * -0.5) + shade(uv + dir * 0.5));
+  float lB = luma(b);
+  return (lB < lMin || lB > lMax) ? a : b;
+}
+#endif
+
+void main() {
+#ifdef SHADER_FXAA
+  vec3 c = fxaa(v_uv);
+#else
+  vec3 c = shade(v_uv);
+#endif
+#ifdef SHADER_PHOTO_FX
+  if (u_photoFx.w > 0.001) {
+    vec2 dir = (v_uv - 0.5) * u_photoFx.w * 0.012;
+    float r = texture(u_scene, clamp(v_uv + dir, vec2(0.0), vec2(1.0))).r;
+    float b = texture(u_scene, clamp(v_uv - dir, vec2(0.0), vec2(1.0))).b;
+    c.r = mix(c.r, r * u_exposure, 0.75);
+    c.b = mix(c.b, b * u_exposure, 0.75);
+  }
+  int fid = int(u_photoFx.x + 0.5);
+  if (fid > 0) c = mix(c, applyRdr2Filter(c, fid), clamp(u_photoFx.y, 0.0, 1.0));
+  if (u_photoFx.z > 0.001) {
+    float g = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+    c = clamp(c + g * u_photoFx.z * 0.16, 0.0, 1.0);
+  }
+#endif
+  float d = length(v_uv - 0.5) * 1.4142;
+  c *= 1.0 - u_vignette * smoothstep(0.35, 1.0, d);
+#ifdef SHADER_PHOTO_FX
+  if (u_letterbox > 0.001) {
+    float bar = min(0.22, u_letterbox);
+    if (v_uv.y < bar || v_uv.y > 1.0 - bar) c = vec3(0.0);
+  }
+#endif
+  o = vec4(c, 1.0);
+}`;

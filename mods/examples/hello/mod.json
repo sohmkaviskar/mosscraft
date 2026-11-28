@@ -1,0 +1,10 @@
+{
+  "id": "hello",
+  "name": "Hello MossCraft",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "main": "main.js",
+  "description": "Example mod adding a /hello slash command and chat greeting.",
+  "author": "MossCraft Examples",
+  "permissions": ["commands", "player.read", "player.write", "storage"]
+}
