@@ -535,17 +535,20 @@ export class PhotoMode {
       mime = 'text/html';
       let shotUrl = '';
       try {
+        if (g && typeof g.render === 'function') g.render(1);
         const c = g && g.renderer && g.renderer.canvas;
         if (c && typeof c.toDataURL === 'function') shotUrl = c.toDataURL('image/png');
       } catch (e) { /* ignore */ }
-      content = `<!doctype html><html><head><meta charset="utf-8"><title>MossCraft Export</title><style>body{margin:0;background:#0d1117;color:#e6edf3;font:14px monospace;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:12px;padding:16px;box-sizing:border-box}img,canvas{max-width:92vw;max-height:70vh;border:1px solid #30363d;background:#010409;border-radius:6px}.meta{color:#8b949e;font-size:12px}</style></head><body>${shotUrl ? `<img src="${shotUrl}" alt="MossCraft Frame">` : ''}<canvas id="c" width="640" height="260"></canvas><div class="meta" id="info"></div><script>const PATH=${json};const c=document.getElementById('c'),x=c.getContext('2d');let t=0;function draw(){t=(t+0.016)%Math.max(1,PATH.keys.reduce((a,k)=>a+(k.duration||2),0));x.clearRect(0,0,640,260);x.strokeStyle='#39d353';x.beginPath();PATH.keys.forEach((k,i)=>{const px=320+(k.x-(PATH.keys[0]?.x||0))*8,py=130+(k.z-(PATH.keys[0]?.z||0))*8;i?x.lineTo(px,py):x.moveTo(px,py);x.fillStyle='#fff';x.fillRect(px-3,py-3,6,6);});x.stroke();document.getElementById('info').textContent='MossCraft | Keys: '+PATH.keys.length+' | FOV: '+(PATH.keys[0]?.fov||70)+' | t='+t.toFixed(2)+'s';requestAnimationFrame(draw);}draw();</script></body></html>`;
+      content = `<!doctype html><html><head><meta charset="utf-8"><title>MossCraft Export</title><style>body{margin:0;background:#0d1117;color:#e6edf3;font:14px monospace;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:12px;padding:16px;box-sizing:border-box}img,canvas{max-width:92vw;max-height:70vh;border:1px solid #30363d;background:#010409;border-radius:6px}.meta{color:#8b949e;font-size:12px}</style></head><body>${shotUrl ? `<img src="${shotUrl}" alt="MossCraft Frame">` : ''}<canvas id="c" width="640" height="220"></canvas><div class="meta" id="info"></div><script>const PATH=${json};const c=document.getElementById('c'),x=c.getContext('2d');let t=0;function draw(){const dur=Math.max(1,PATH.keys.reduce((a,k)=>a+(k.duration||2),0));t=(t+0.016)%dur;x.clearRect(0,0,640,220);x.strokeStyle='#39d353';x.lineWidth=2;x.beginPath();PATH.keys.forEach((k,i)=>{const px=320+(k.x-(PATH.keys[0]?.x||0))*8,py=110+(k.z-(PATH.keys[0]?.z||0))*8;i?x.lineTo(px,py):x.moveTo(px,py);x.fillStyle='#fff';x.fillRect(px-3,py-3,6,6);});x.stroke();document.getElementById('info').textContent='MossCraft | Keys: '+PATH.keys.length+' | FOV: '+(PATH.keys[0]?.fov||70)+' | t='+t.toFixed(2)+'s';requestAnimationFrame(draw);}draw();</script></body></html>`;
     }
     if (typeof document !== 'undefined' && typeof Blob !== 'undefined') {
       const url = URL.createObjectURL(new Blob([content], { type: mime }));
       const a = document.createElement('a');
       a.href = url;
       a.download = `mosscraft-clip-${ts}.${ext}`;
+      if (document.body) document.body.appendChild(a);
       a.click();
+      if (a.parentNode) a.parentNode.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(url), 2000);
       if (g && g.notify) g.notify(`Exported ${ext.toUpperCase()} clip`);
     }
