@@ -515,7 +515,13 @@ export class PhotoMode {
 
   exportPathAs(format = this.exportFormat) {
     const g = this.game;
-    const json = exportPathJSON(this.path);
+    const exportPath = this.path.keys.length ? this.path : {
+      version: 1,
+      name: this.path.name || 'Camera Snapshot',
+      loop: false,
+      keys: [{ x: this.cam.x, y: this.cam.y, z: this.cam.z, yaw: this.cam.yaw, pitch: this.cam.pitch, roll: this.cam.roll || 0, fov: this.cam.fov || 70, duration: 2, easing: 'smooth' }],
+    };
+    const json = exportPathJSON(exportPath);
     const ts = Date.now();
     let content = json;
     let ext = 'json';
@@ -527,7 +533,12 @@ export class PhotoMode {
     } else if (format === 'html') {
       ext = 'html';
       mime = 'text/html';
-      content = `<!doctype html><html><head><meta charset="utf-8"><title>MossCraft Camera Clip</title><style>body{margin:0;background:#0d1117;color:#e6edf3;font:14px monospace;display:grid;place-items:center;height:100vh}canvas{border:1px solid #30363d;background:#010409}</style></head><body><div><canvas id="c" width="720" height="400"></canvas><div id="info" style="margin-top:8px"></div></div><script>const PATH=${json};const c=document.getElementById('c'),x=c.getContext('2d');let t=0;function draw(){t=(t+0.016)%Math.max(1,PATH.keys.reduce((a,k)=>a+(k.duration||2),0));x.clearRect(0,0,720,400);x.strokeStyle='#39d353';x.beginPath();PATH.keys.forEach((k,i)=>{const px=360+(k.x-(PATH.keys[0]?.x||0))*8,py=200+(k.z-(PATH.keys[0]?.z||0))*8;i?x.lineTo(px,py):x.moveTo(px,py);x.fillStyle='#fff';x.fillRect(px-3,py-3,6,6);});x.stroke();document.getElementById('info').textContent='Keys: '+PATH.keys.length+' | Time: '+t.toFixed(2)+'s';requestAnimationFrame(draw);}draw();</script></body></html>`;
+      let shotUrl = '';
+      try {
+        const c = g && g.renderer && g.renderer.canvas;
+        if (c && typeof c.toDataURL === 'function') shotUrl = c.toDataURL('image/png');
+      } catch (e) { /* ignore */ }
+      content = `<!doctype html><html><head><meta charset="utf-8"><title>MossCraft Export</title><style>body{margin:0;background:#0d1117;color:#e6edf3;font:14px monospace;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;gap:12px;padding:16px;box-sizing:border-box}img,canvas{max-width:92vw;max-height:70vh;border:1px solid #30363d;background:#010409;border-radius:6px}.meta{color:#8b949e;font-size:12px}</style></head><body>${shotUrl ? `<img src="${shotUrl}" alt="MossCraft Frame">` : ''}<canvas id="c" width="640" height="260"></canvas><div class="meta" id="info"></div><script>const PATH=${json};const c=document.getElementById('c'),x=c.getContext('2d');let t=0;function draw(){t=(t+0.016)%Math.max(1,PATH.keys.reduce((a,k)=>a+(k.duration||2),0));x.clearRect(0,0,640,260);x.strokeStyle='#39d353';x.beginPath();PATH.keys.forEach((k,i)=>{const px=320+(k.x-(PATH.keys[0]?.x||0))*8,py=130+(k.z-(PATH.keys[0]?.z||0))*8;i?x.lineTo(px,py):x.moveTo(px,py);x.fillStyle='#fff';x.fillRect(px-3,py-3,6,6);});x.stroke();document.getElementById('info').textContent='MossCraft | Keys: '+PATH.keys.length+' | FOV: '+(PATH.keys[0]?.fov||70)+' | t='+t.toFixed(2)+'s';requestAnimationFrame(draw);}draw();</script></body></html>`;
     }
     if (typeof document !== 'undefined' && typeof Blob !== 'undefined') {
       const url = URL.createObjectURL(new Blob([content], { type: mime }));
@@ -549,6 +560,15 @@ export class PhotoMode {
     this.recording = false;
     this._domDirty = true;
     return true;
+  }
+
+  exportSelected() {
+    if (this.exportFormat === 'html' || this.exportFormat === 'code' || this.exportFormat === 'json') {
+      return this.exportPathAs(this.exportFormat);
+    }
+    if (this.recording) return this.stopVideoRecording();
+    if (this.path.keys.length >= 2) return this.exportPathVideo();
+    return this.startVideoRecording(this.videoFps, this.videoMbps, this.exportFormat);
   }
 
   exportPathVideo() {

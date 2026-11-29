@@ -635,13 +635,13 @@ export class UI {
     this._button(rShot, 'Take Photo (F2)', () => { g.capturePhoto(pm.ssaaScale, pm.transparentSky); }, 'photo-shot-btn');
     this._button(rShot, pm.recording ? 'Stop REC' : `Rec (${pm.videoFps}fps)`, () => {
       if (pm.recording) pm.stopVideoRecording();
-      else pm.startVideoRecording();
+      else pm.startVideoRecording(pm.videoFps, pm.videoMbps, pm.exportFormat === 'mp4' ? 'mp4' : 'webm');
       this.refreshPhotoOverlay();
     }, pm.recording ? 'tab-on' : '');
     const rVid = el('div', 'photo-row', this.photoPanel);
     mkBtn(rVid, `Fmt: ${pm.exportFormat.toUpperCase()}`, () => { pm.exportFormat = EXPORT_FORMATS[(EXPORT_FORMATS.indexOf(pm.exportFormat) + 1) % EXPORT_FORMATS.length]; });
     mkBtn(rVid, `FPS: ${pm.videoFps}`, () => { pm.videoFps = pm.videoFps === 30 ? 60 : 30; });
-    mkBtn(rVid, 'Export Path', () => { pm.exportPathVideo(); });
+    mkBtn(rVid, `Export ${pm.exportFormat.toUpperCase()}`, () => { pm.exportSelected(); });
   }
   _debugText() {
     const g = this.game, p = g.player, w = g.world;
