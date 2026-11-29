@@ -8,3 +8,4 @@ rust-engine/target/
 *.pdb
 .DS_Store
 .golden/
+.kiro/
