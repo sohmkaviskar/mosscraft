@@ -4,6 +4,7 @@ import { clamp, lerp } from './math.js';
 
 export const PHOTO_GUIDES = ['none', 'thirds', 'spiral', 'cross'];
 export const PHOTO_SCALES = [1, 2, 4];
+export const EXPORT_FORMATS = ['webm', 'mp4', 'html', 'code', 'json'];
 export const PHOTO_FILTERS = ['None', 'Charcoal', 'Silver Gelatin', 'Tintype', 'Red Pass', 'Kill Cam', 'Golden Hour', 'Western Noir'];
 export const PHOTO_LETTERBOX = [0, 0.11, 0.06]; // Off, 2.35:1 Cinema, 1.85:1 Wide
 export const PHOTO_LETTERBOX_NAMES = ['Off', '2.35:1 Cinema', '1.85:1 Wide'];
@@ -194,6 +195,7 @@ export class PhotoMode {
     this.orbitDist = 8;
     this.videoFps = 30;
     this.videoMbps = 12;
+    this.exportFormat = 'webm';
     this.recording = false;
     this._recorder = null;
     this._recChunks = [];
@@ -461,16 +463,25 @@ export class PhotoMode {
     }
   }
 
-  startVideoRecording(fps = this.videoFps, mbps = this.videoMbps) {
+  startVideoRecording(fps = this.videoFps, mbps = this.videoMbps, format = this.exportFormat) {
     const g = this.game;
     const canvas = g && g.renderer && g.renderer.canvas;
+    if (format === 'html' || format === 'code' || format === 'json') {
+      return this.exportPathAs(format);
+    }
     if (this.recording || !canvas || typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
       if (g && g.notify) g.notify('Video recording not supported in this browser');
       return false;
     }
-    const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+    let ext = 'webm';
+    let mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
       ? 'video/webm;codecs=vp9'
       : (MediaRecorder.isTypeSupported('video/webm;codecs=vp8') ? 'video/webm;codecs=vp8' : 'video/webm');
+    if (format === 'mp4') {
+      const mp4Mime = ['video/mp4;codecs=avc1.42E01E', 'video/mp4;codecs=h264', 'video/mp4'].find((m) => MediaRecorder.isTypeSupported(m));
+      if (mp4Mime) { mime = mp4Mime; ext = 'mp4'; }
+      else if (g && g.notify) g.notify('MP4 encoder unavailable; saving WebM instead');
+    }
     try {
       this._recStream = canvas.captureStream(fps);
       this._recChunks = [];
@@ -481,7 +492,7 @@ export class PhotoMode {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `mosscraft-video-${Date.now()}.webm`;
+        a.download = `mosscraft-video-${Date.now()}.${ext}`;
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 2000);
         if (this._recStream) for (const tr of this._recStream.getTracks()) tr.stop();
@@ -490,7 +501,7 @@ export class PhotoMode {
         this._recChunks = [];
         this.recording = false;
         this._domDirty = true;
-        if (g && g.notify) g.notify('Saved WebM video clip');
+        if (g && g.notify) g.notify(`Saved ${ext.toUpperCase()} video clip`);
       };
       this._recorder.start(250);
       this.recording = true;
@@ -500,6 +511,34 @@ export class PhotoMode {
       this.recording = false;
       return false;
     }
+  }
+
+  exportPathAs(format = this.exportFormat) {
+    const g = this.game;
+    const json = exportPathJSON(this.path);
+    const ts = Date.now();
+    let content = json;
+    let ext = 'json';
+    let mime = 'application/json';
+    if (format === 'code') {
+      ext = 'js';
+      mime = 'text/javascript';
+      content = `// MossCraft Camera Path Export\nexport const CAMERA_PATH = ${json};\nexport const DOF_SETTINGS = ${JSON.stringify(this.dof)};\nexport const PHOTO_FX = ${JSON.stringify(this.fx)};\n`;
+    } else if (format === 'html') {
+      ext = 'html';
+      mime = 'text/html';
+      content = `<!doctype html><html><head><meta charset="utf-8"><title>MossCraft Camera Clip</title><style>body{margin:0;background:#0d1117;color:#e6edf3;font:14px monospace;display:grid;place-items:center;height:100vh}canvas{border:1px solid #30363d;background:#010409}</style></head><body><div><canvas id="c" width="720" height="400"></canvas><div id="info" style="margin-top:8px"></div></div><script>const PATH=${json};const c=document.getElementById('c'),x=c.getContext('2d');let t=0;function draw(){t=(t+0.016)%Math.max(1,PATH.keys.reduce((a,k)=>a+(k.duration||2),0));x.clearRect(0,0,720,400);x.strokeStyle='#39d353';x.beginPath();PATH.keys.forEach((k,i)=>{const px=360+(k.x-(PATH.keys[0]?.x||0))*8,py=200+(k.z-(PATH.keys[0]?.z||0))*8;i?x.lineTo(px,py):x.moveTo(px,py);x.fillStyle='#fff';x.fillRect(px-3,py-3,6,6);});x.stroke();document.getElementById('info').textContent='Keys: '+PATH.keys.length+' | Time: '+t.toFixed(2)+'s';requestAnimationFrame(draw);}draw();</script></body></html>`;
+    }
+    if (typeof document !== 'undefined' && typeof Blob !== 'undefined') {
+      const url = URL.createObjectURL(new Blob([content], { type: mime }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `mosscraft-clip-${ts}.${ext}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      if (g && g.notify) g.notify(`Exported ${ext.toUpperCase()} clip`);
+    }
+    return content;
   }
 
   stopVideoRecording() {
@@ -513,6 +552,9 @@ export class PhotoMode {
   }
 
   exportPathVideo() {
+    if (this.exportFormat === 'html' || this.exportFormat === 'code' || this.exportFormat === 'json') {
+      return this.exportPathAs(this.exportFormat);
+    }
     if (this.path.keys.length < 2) {
       if (this.game && this.game.notify) this.game.notify('Add at least 2 keyframes to export path video');
       return false;
@@ -520,7 +562,7 @@ export class PhotoMode {
     this.playTime = 0;
     this.playing = true;
     const totalMs = Math.ceil(totalPathDuration(this.path.keys, false) * 1000) + 150;
-    if (!this.startVideoRecording(this.videoFps, this.videoMbps)) return false;
+    if (!this.startVideoRecording(this.videoFps, this.videoMbps, this.exportFormat)) return false;
     setTimeout(() => { this.stopVideoRecording(); }, totalMs);
     return true;
   }

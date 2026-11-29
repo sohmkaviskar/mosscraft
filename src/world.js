@@ -550,7 +550,7 @@ export class World {
         const c = this.chunks.get(ckey(pcx + ox, pcz + oz));
         if (c && c.dirty === 2 && c.mesh && this._neighborsLoaded(c.cx, c.cz)) {
           this._meshSync(c);
-          if (++sync >= 3) break;
+          if (++sync >= 1) break;
         }
       }
       if (sync === 0) this._urgentDirty = false;

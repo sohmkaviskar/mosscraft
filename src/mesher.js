@@ -492,13 +492,13 @@ function special(id, meta, idx, x, y, z, d, col, wx, wz) {
       const e = fenceConnects(pb[idx + SX]), w = fenceConnects(pb[idx - SX]);
       const s = fenceConnects(pb[idx + SZ]), n = fenceConnects(pb[idx - SZ]);
       if (!e && !w && !n && !s) {
-        box(buf, idx, x, y, z, cx0, 0, cx0, cx1, 1, cx1, d.faces, 63, 0xffffff, 4);
+        box(buf, idx, x, y, z, cx0, 0, cx0, cx1, 1, cx1, d.faces, 63, 0xffffff, 4, 0, id);
       } else {
-        box(buf, idx, x, y, z, cx0, 0, cx0, cx1, 1, cx1, d.faces, 63, 0xffffff, 4);
-        if (e) box(buf, idx, x, y, z, cx1, 0, cx0, 1, 1, cx1, d.faces, 63 & ~2, 0xffffff, 4);
-        if (w) box(buf, idx, x, y, z, 0, 0, cx0, cx0, 1, cx1, d.faces, 63 & ~1, 0xffffff, 4);
-        if (s) box(buf, idx, x, y, z, cx0, 0, cx1, cx1, 1, 1, d.faces, 63 & ~32, 0xffffff, 4);
-        if (n) box(buf, idx, x, y, z, cx0, 0, 0, cx1, 1, cx0, d.faces, 63 & ~16, 0xffffff, 4);
+        box(buf, idx, x, y, z, cx0, 0, cx0, cx1, 1, cx1, d.faces, 63, 0xffffff, 4, 0, id);
+        if (e) box(buf, idx, x, y, z, cx1, 0, cx0, 1, 1, cx1, d.faces, 63 & ~2, 0xffffff, 4, 0, id);
+        if (w) box(buf, idx, x, y, z, 0, 0, cx0, cx0, 1, cx1, d.faces, 63 & ~1, 0xffffff, 4, 0, id);
+        if (s) box(buf, idx, x, y, z, cx0, 0, cx1, cx1, 1, 1, d.faces, 63 & ~32, 0xffffff, 4, 0, id);
+        if (n) box(buf, idx, x, y, z, cx0, 0, 0, cx1, 1, cx0, d.faces, 63 & ~16, 0xffffff, 4, 0, id);
       }
       break;
     }

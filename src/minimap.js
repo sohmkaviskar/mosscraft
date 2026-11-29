@@ -423,17 +423,21 @@ export class Minimap {
     if (!this._lastArgs) return;
     const { world, player, waypoints } = this._lastArgs;
     if (this.mode3d) {
-      if (this.fullCanvas.width !== DIO_W || this.fullCanvas.height !== DIO_H) {
-        this.fullCanvas.width = DIO_W;
-        this.fullCanvas.height = DIO_H;
+      const vw = Math.max(DIO_W, (window.innerWidth - 20) | 0);
+      const vh = Math.max(DIO_H, (window.innerHeight - 76) | 0);
+      if (this.fullCanvas.width !== vw || this.fullCanvas.height !== vh) {
+        this.fullCanvas.width = vw;
+        this.fullCanvas.height = vh;
       }
-      renderDiorama3D(this.fullCtx, DIO_W, DIO_H, world, player, waypoints, this.rot, this.zoom, this.panX, this.panZ, this.fullGen);
+      renderDiorama3D(this.fullCtx, vw, vh, world, player, waypoints, this.rot, this.zoom, this.panX, this.panZ, this.fullGen);
     } else {
-      if (this.fullCanvas.width !== FULL_2D_SIZE || this.fullCanvas.height !== FULL_2D_SIZE) {
-        this.fullCanvas.width = FULL_2D_SIZE;
-        this.fullCanvas.height = FULL_2D_SIZE;
+      const side = Math.max(FULL_2D_SIZE, Math.min(720, Math.min(window.innerWidth - 20, window.innerHeight - 76) | 0));
+      if (this.fullCanvas.width !== side || this.fullCanvas.height !== side) {
+        this.fullCanvas.width = side;
+        this.fullCanvas.height = side;
+        this.fullImg2d = this.fullCtx.createImageData(side, side);
       }
-      renderMap2D(this.fullCtx, this.fullImg2d, FULL_2D_SIZE, FULL_2D_HALF, world, player, waypoints, true, this.zoom, this.panX, this.panZ, this.fullGen);
+      renderMap2D(this.fullCtx, this.fullImg2d, side, side >> 1, world, player, waypoints, true, this.zoom, this.panX, this.panZ, this.fullGen);
     }
     const season = world.getSeason ? ` | ${world.getSeason().name} (Day ${world.getSeason().day})` : '';
     this.fullInfo.textContent = `Pos: ${Math.floor(player.x)}, ${Math.floor(player.y)}, ${Math.floor(player.z)}${season} | Zoom: ${this.zoom.toFixed(2)}x | Drag: Pan | Wheel: Zoom | N/Esc: Close`;

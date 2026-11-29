@@ -12,7 +12,7 @@ import { BIOME_INFO, MOB_TIPS, STRUCTURE_INFO } from './journal.js';
 import { MOBS } from './mobs.js';
 import { MODS, MOD_CATEGORIES, RESOURCE_PACKS, SHADER_PACKS, filterMods, isModEnabled, activeShaderPackId, applyShaderPack } from './mods.js';
 import { getItemKnowledge } from './item_info.js';
-import { PHOTO_GUIDES, PHOTO_SCALES, PHOTO_FILTERS, PHOTO_LETTERBOX, PHOTO_LETTERBOX_NAMES, exportCameraPath, sanitizeCameraPath, totalPathDuration, evaluateCameraPath } from './photomode.js';
+import { PHOTO_GUIDES, PHOTO_SCALES, PHOTO_FILTERS, PHOTO_LETTERBOX, PHOTO_LETTERBOX_NAMES, EXPORT_FORMATS, exportCameraPath, sanitizeCameraPath, totalPathDuration, evaluateCameraPath } from './photomode.js';
 
 const el = (tag, cls, parent, text) => {
   const e = document.createElement(tag);
@@ -639,8 +639,9 @@ export class UI {
       this.refreshPhotoOverlay();
     }, pm.recording ? 'tab-on' : '');
     const rVid = el('div', 'photo-row', this.photoPanel);
+    mkBtn(rVid, `Fmt: ${pm.exportFormat.toUpperCase()}`, () => { pm.exportFormat = EXPORT_FORMATS[(EXPORT_FORMATS.indexOf(pm.exportFormat) + 1) % EXPORT_FORMATS.length]; });
     mkBtn(rVid, `FPS: ${pm.videoFps}`, () => { pm.videoFps = pm.videoFps === 30 ? 60 : 30; });
-    mkBtn(rVid, 'Export Path Video', () => { pm.exportPathVideo(); });
+    mkBtn(rVid, 'Export Path', () => { pm.exportPathVideo(); });
   }
   _debugText() {
     const g = this.game, p = g.player, w = g.world;

@@ -52,7 +52,26 @@ export const FACING_DX = [0, -1, 0, 1];
 export const FACING_DZ = [1, 0, -1, 0];
 export const FACING_TO_FACE = [4, 1, 5, 0];
 
+const STAINED_GLASS_COLORS = {
+  white: 0xffffff, orange: 0xe87b24, magenta: 0xc24eb8, light_blue: 0x62addc,
+  yellow: 0xe6c838, lime: 0x76c42e, pink: 0xe894b0, gray: 0x4f5458,
+  light_gray: 0x9aa0a4, cyan: 0x2c8a9c, purple: 0x7e34ad, blue: 0x344ea6,
+  brown: 0x784c2c, green: 0x4c7828, red: 0xa82a2a, black: 0x222328, tinted: 0x3b3248,
+};
+let _glassCtmBase = -1;
+
 export function def(id, key, name, o = {}) {
+  const isStainedGlass = key.endsWith('_stained_glass') || key === 'tinted_glass';
+  const isGlassPane = key.endsWith('_glass_pane') || key === 'glass_pane';
+  if ((isStainedGlass || key === 'glass') && _glassCtmBase >= 0) {
+    if (o.ctm === undefined) o = { ...o, ctm: _glassCtmBase, cullSame: 1 };
+    if (isStainedGlass && o.tint === undefined) {
+      const colKey = key === 'tinted_glass' ? 'tinted' : key.slice(0, -'_stained_glass'.length);
+      if (STAINED_GLASS_COLORS[colKey] !== undefined) o = { ...o, tint: 4, color: STAINED_GLASS_COLORS[colKey] };
+    }
+  } else if (isGlassPane && o.cullSame === undefined) {
+    o = { ...o, cullSame: 1 };
+  }
   const shape = o.shape ?? SH.CUBE;
   const t = o.tex ?? key;
   const faces = new Uint16Array(6);
@@ -143,6 +162,7 @@ def(14, 'coal_ore', 'Coal Ore', { h: 3, t: PICK, need: 1 });
 def(15, 'log', 'Oak Log', { tex: { top: 'log_oak_top', side: 'log_oak' }, h: 2, t: AXE, snd: 'wood', flam: 1 });
 def(16, 'leaves', 'Oak Leaves', { tex: 'leaves_oak', cutout: 1, opac: 1, h: 0.2, t: 'shears', snd: 'grass', tint: 2, flam: 1, ticks: 1 });
 const glassCtm = texId('glass_ctm_0');
+_glassCtmBase = glassCtm;
 for (let i = 1; i < 16; i++) texId('glass_ctm_' + i);
 def(17, 'glass', 'Glass', { cutout: 1, h: 0.3, snd: 'glass', cullSame: 1, ctm: glassCtm });
 def(18, 'lapis_ore', 'Lapis Lazuli Ore', { h: 3, t: PICK, lv: 1, need: 1 });

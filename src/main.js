@@ -52,6 +52,7 @@ class Input {
     this.onLockFail = null;
     this.mx = 0; this.my = 0; this.mouseIn = false;
     this.dragLooking = false; this._dragX = 0; this._dragY = 0;
+    this._skipMove = 0;
     this.virtualDown = new Set();
     this.virtualFresh = new Set();
     this.moveAxes = { f: 0, s: 0 };
@@ -63,6 +64,7 @@ class Input {
     window.addEventListener('keydown', (e) => this._keydown(e));
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => this.reset());
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this.reset(); });
     c.addEventListener('mousedown', (e) => {
       game.audio.init();
       if (!game.inWorld || game.ui.screen) return;
@@ -98,9 +100,14 @@ class Input {
       const pm = game.photoMode;
       const s = game.settings.sensitivity * 0.5 * 0.6 + 0.2, f = s * s * s * 8 * 0.15 * (PI / 180);
       if (pm && pm.active) {
+        if (this.dragLooking && (e.buttons & 5) === 0) {
+          this.dragLooking = false;
+          document.body.classList.remove('photo-dragging');
+          return;
+        }
         if (!this.dragLooking || game.ui.screen || pm.playing) return;
-        const dx = clamp(e.clientX - this._dragX, -120, 120);
-        const dy = clamp(e.clientY - this._dragY, -120, 120);
+        const dx = clamp(e.clientX - this._dragX, -80, 80);
+        const dy = clamp(e.clientY - this._dragY, -80, 80);
         this._dragX = e.clientX;
         this._dragY = e.clientY;
         pm.cam.yaw += dx * f * 1.4;
@@ -108,10 +115,11 @@ class Input {
         return;
       }
       if (!(this.locked || this.freeLook) || !this.active) return;
+      if (this._skipMove > 0) { this._skipMove--; return; }
       const p = game.player;
       const zoomScale = game._zoomFov && game.settings.fov ? clamp(game._zoomFov / game.settings.fov, 0.15, 1) : 1;
-      const dx = clamp(e.movementX || 0, -150, 150);
-      const dy = clamp(e.movementY || 0, -150, 150);
+      const dx = clamp(e.movementX || 0, -80, 80);
+      const dy = clamp(e.movementY || 0, -80, 80);
       p.yaw += dx * f * zoomScale;
       p.pitch = clamp(p.pitch + dy * f * zoomScale * (game.settings.invertY ? -1 : 1), -PI / 2 + 0.001, PI / 2 - 0.001);
     });
@@ -128,6 +136,7 @@ class Input {
         this.lockFails = 0;
         this.onLockFail = null;
         this.freeLook = false;
+        this._skipMove = 2;
         document.body.classList.remove('freelook');
       } else if (was) {
         this.reset();
