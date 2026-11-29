@@ -1164,7 +1164,7 @@ class Game {
     }
     // camera (with smooth G-key zoom)
     const baseFov = s.fov * lerp(p.pfovMod, p.fovMod, alpha);
-    const zoomHeld = !inPhoto && !this.ui.screen && this.input.actionDown('zoom');
+    const zoomHeld = !inPhoto && !this.ui.screen && this.input.action('zoom');
     const targetFov = zoomHeld ? (this._zoomTarget || 20) : baseFov;
     this._zoomFov = lerp(this._zoomFov || baseFov, targetFov, 0.25);
     const cam = inPhoto ? pm.cam : { x: ex, y: ey, z: ez, yaw: p.yaw, pitch: p.pitch, fov: this._zoomFov, roll: 0, bob: null };
