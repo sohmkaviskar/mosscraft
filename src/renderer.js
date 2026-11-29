@@ -224,6 +224,10 @@ export function pushBox(out, x0, y0, z0, x1, y1, z1, uv, shadeMul = 1) {
   }
 }
 
+const WHITE3 = [1, 1, 1];
+const WHITE4 = [1, 1, 1, 1];
+const PART_CORNERS = [[-1, -1, 0, 1], [1, -1, 1, 1], [1, 1, 1, 0], [-1, -1, 0, 1], [1, 1, 1, 0], [-1, 1, 0, 0]];
+
 export class Renderer {
   constructor(canvas) {
     this.canvas = canvas;
@@ -834,10 +838,10 @@ export class Renderer {
         this._drawModel(this.starMesh, m, [1, 1, 1, this.starB * 2], [1, 1, 1]);
       }
       gl.bindTexture(gl.TEXTURE_2D, this.sunTex);
-      this._drawModel(this.celestialMesh, m, [1, 1, 1, 1], [1, 1, 1]);
+      this._drawModel(this.celestialMesh, m, WHITE4, WHITE3);
       m4.rotZ(m, m, Math.PI);
       gl.bindTexture(gl.TEXTURE_2D, this.moonTex);
-      this._drawModel(this.celestialMesh, m, [1, 1, 1, 1], [1, 1, 1]);
+      this._drawModel(this.celestialMesh, m, WHITE4, WHITE3);
       gl.disable(gl.BLEND);
       gl.uniformMatrix4fv(p.u.u_vp, false, this.vp);
     }
@@ -974,7 +978,7 @@ export class Renderer {
       if (!this._boundModel) this.useModel();
       if (vp !== this.vp) gl.uniformMatrix4fv(this.modelProg.u.u_vp, false, vp);
       gl.bindTexture(gl.TEXTURE_2D, this.book3dTex);
-      this._drawModel(this._book3dMesh, model, [1, 1, 1, 1], lightRGB(lightRaw, this.sun, this.settings.gamma, this._light));
+      this._drawModel(this._book3dMesh, model, WHITE4, lightRGB(lightRaw, this.sun, this.settings.gamma, this._light));
       if (vp !== this.vp) gl.uniformMatrix4fv(this.modelProg.u.u_vp, false, this.vp);
       return;
     }
@@ -985,7 +989,7 @@ export class Renderer {
       if (vp !== this.vp) gl.uniformMatrix4fv(this.modelProg.u.u_vp, false, vp);
       gl.bindTexture(gl.TEXTURE_2D, this.itemTex);
       gl.disable(gl.CULL_FACE);
-      this._drawModel(mesh, model, [1, 1, 1, 1], lightRGB(lightRaw, this.sun, this.settings.gamma, this._light));
+      this._drawModel(mesh, model, WHITE4, lightRGB(lightRaw, this.sun, this.settings.gamma, this._light));
       gl.enable(gl.CULL_FACE);
       if (vp !== this.vp) gl.uniformMatrix4fv(this.modelProg.u.u_vp, false, this.vp);
     } else if (id < BLOCK_CAP && blocks[id]) {
@@ -1082,12 +1086,11 @@ export class Renderer {
     const v = this.view;
     const rx = v[0], ry = v[4], rz = v[8], ux = v[1], uy = v[5], uz = v[9];
     let o = 0;
-    const C = [[-1, -1, 0, 1], [1, -1, 1, 1], [1, 1, 1, 0], [-1, -1, 0, 1], [1, 1, 1, 0], [-1, 1, 0, 0]];
     for (const p of list) {
       const x = lerp(p.px, p.x, alpha) - cam.x, y = lerp(p.py, p.y, alpha) - cam.y, z = lerp(p.pz, p.z, alpha) - cam.z;
       const s = p.size * (p.shrink ? 1 - p.age / p.life : 1);
       for (let i = 0; i < 6; i++) {
-        const c = C[i];
+        const c = PART_CORNERS[i];
         d[o++] = x + (rx * c[0] + ux * c[1]) * s; d[o++] = y + (ry * c[0] + uy * c[1]) * s; d[o++] = z + (rz * c[0] + uz * c[1]) * s;
         d[o++] = p.u + c[2] * p.us; d[o++] = p.v + c[3] * p.us; d[o++] = p.layer;
         d[o++] = p.r; d[o++] = p.g; d[o++] = p.b; d[o++] = p.a;
@@ -1136,7 +1139,7 @@ export class Renderer {
     for (const ix of fx < S / 2 ? [-1, 0] : [0, 1]) for (const iz of fz < S / 2 ? [-1, 0] : [0, 1]) {
       const m = m4.identity(this.tmp);
       m4.translate(m, m, ix * S - fx, y, iz * S - fz);
-      this._drawModel(this.cloudMesh, m, col, [1, 1, 1]);
+      this._drawModel(this.cloudMesh, m, col, WHITE3);
     }
     gl.depthMask(true);
     gl.enable(gl.CULL_FACE);

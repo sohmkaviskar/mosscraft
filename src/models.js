@@ -3,6 +3,7 @@ import { m4, lerp } from './math.js';
 import { pushBox } from './renderer.js';
 import { hash2, hashStr } from './noise.js';
 import { mul } from './textures.js';
+import { Animator, BIPED_CLIPS } from './anim.js';
 
 const AW = 512, AH = 256;
 const PI = Math.PI;
@@ -324,6 +325,11 @@ export class Models {
       }
     }
     return pose;
+  }
+  createAnimator(clips = BIPED_CLIPS) {
+    const a = new Animator(clips);
+    a.play('idle', 0);
+    return a;
   }
 }
 

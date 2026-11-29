@@ -1,6 +1,9 @@
 // Procedural pixel-art: every texture in the game is painted here in code.
 import { TEX, WOOL_COLORS, ANIM_FRAMES } from './blocks.js';
 import { mulberry32, hashStr } from './noise.js';
+import { parsePackMcmeta, resolvePackAssetPath, applyBevelRelief, TexRegistry } from './texarch.js';
+
+export const texRegistry = new TexRegistry(16);
 
 const S = 16;
 const c8 = (v) => (v < 0 ? 0 : v > 255 ? 255 : v | 0);
@@ -1308,12 +1311,19 @@ function _applyImgToTex(ctx, img, name) {
 export function loadFolderPack(fileList, onReady, extraNames = []) {
   if (typeof Image === 'undefined' || typeof document === 'undefined' || !fileList) return;
   const byRel = new Map();
+  const byName = new Map();
+  let mcmetaFile = null;
   for (const f of fileList) {
     const p = (f.webkitRelativePath || f.name || '').replace(/\\/g, '/').toLowerCase();
+    if (p.endsWith('/pack.mcmeta') || p === 'pack.mcmeta') mcmetaFile = f;
+    const resolved = resolvePackAssetPath(p);
+    if (!resolved) continue;
     const idx = p.indexOf('textures/');
     const rel = idx >= 0 ? p.slice(idx + 'textures/'.length) : p;
-    if (rel.endsWith('.png')) byRel.set(rel, f);
+    byRel.set(rel, f);
+    byName.set(resolved.name, f);
   }
+  let packInfo = null;
   const c = document.createElement('canvas');
   c.width = S; c.height = S;
   const ctx = c.getContext('2d', { willReadFrequently: true });
@@ -1322,25 +1332,33 @@ export function loadFolderPack(fileList, onReady, extraNames = []) {
   let pending = 0;
   let loaded = 0;
   const doneOne = () => {
-    if (--pending === 0 && onReady) onReady(loaded);
+    if (--pending === 0 && onReady) onReady(loaded, packInfo);
   };
+  if (mcmetaFile && typeof mcmetaFile.text === 'function') {
+    pending++;
+    mcmetaFile.text().then((txt) => { packInfo = parsePackMcmeta(txt); }).catch(() => {}).finally(doneOne);
+  }
   for (const name of names) {
     if (name.startsWith('glass_ctm_') || name.startsWith('p_') || name.startsWith('crack_')) continue;
     const rel = (name.startsWith('item_') ? `item/${name.slice(5)}.png` : `block/${name}.png`).toLowerCase();
-    const file = byRel.get(rel) || byRel.get(`${name.toLowerCase()}.png`);
+    const file = byRel.get(rel) || byName.get(name.toLowerCase()) || byRel.get(`${name.toLowerCase()}.png`);
     if (!file) continue;
     pending++;
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
-      try { _applyImgToTex(ctx, img, name); loaded++; } catch (e) { /* ignore */ }
+      try {
+        _applyImgToTex(ctx, img, name);
+        texRegistry.register(name, { w: img.width, h: img.height });
+        loaded++;
+      } catch (e) { /* ignore */ }
       URL.revokeObjectURL(url);
       doneOne();
     };
     img.onerror = () => { URL.revokeObjectURL(url); doneOne(); };
     img.src = url;
   }
-  if (pending === 0 && onReady) onReady(0);
+  if (pending === 0 && onReady) onReady(0, packInfo);
 }
 
 // ============================ packing ===============================================

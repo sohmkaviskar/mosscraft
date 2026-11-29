@@ -509,6 +509,7 @@ export class UI {
       mkBtn(r1, 'Reset Roll', () => { pm.cam.roll = 0; });
       mkBtn(r1, `Guide: ${pm.guide}`, () => { pm.guide = PHOTO_GUIDES[(PHOTO_GUIDES.indexOf(pm.guide) + 1) % PHOTO_GUIDES.length]; });
       const r2 = el('div', 'photo-row', body);
+      mkBtn(r2, `Orbit: ${pm.orbitMode ? 'ON' : 'OFF'}`, () => { pm.orbitMode = !pm.orbitMode; });
       mkBtn(r2, `Freeze: ${pm.freezeWorld ? 'ON' : 'OFF'}`, () => { pm.freezeWorld = !pm.freezeWorld; });
       mkBtn(r2, `Cam Chunks: ${pm.streamCamera ? 'ON' : 'OFF'}`, () => { pm.streamCamera = !pm.streamCamera; });
       el('div', 'photo-hint', body, 'WASD + Space/Shift: Move | Drag Mouse / Arrows: Look | Wheel: Speed | Q/E: Roll | Z/X: FOV');
@@ -630,7 +631,16 @@ export class UI {
       mkBtn(r2, `Sky: ${pm.transparentSky ? 'Transparent' : 'Normal'}`, () => { pm.transparentSky = !pm.transparentSky; });
     }
 
-    this._button(this.photoPanel, 'Take Photo (F2)', () => { g.capturePhoto(pm.ssaaScale, pm.transparentSky); }, 'photo-shot-btn');
+    const rShot = el('div', 'photo-row', this.photoPanel);
+    this._button(rShot, 'Take Photo (F2)', () => { g.capturePhoto(pm.ssaaScale, pm.transparentSky); }, 'photo-shot-btn');
+    this._button(rShot, pm.recording ? 'Stop REC' : `Rec (${pm.videoFps}fps)`, () => {
+      if (pm.recording) pm.stopVideoRecording();
+      else pm.startVideoRecording();
+      this.refreshPhotoOverlay();
+    }, pm.recording ? 'tab-on' : '');
+    const rVid = el('div', 'photo-row', this.photoPanel);
+    mkBtn(rVid, `FPS: ${pm.videoFps}`, () => { pm.videoFps = pm.videoFps === 30 ? 60 : 30; });
+    mkBtn(rVid, 'Export Path Video', () => { pm.exportPathVideo(); });
   }
   _debugText() {
     const g = this.game, p = g.player, w = g.world;

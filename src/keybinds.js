@@ -3,7 +3,7 @@
 export const KEYBIND_ORDER = [
   'forward', 'back', 'left', 'right', 'jump', 'sneak', 'sprint',
   'inventory', 'recipes', 'journal', 'drop', 'swapHands', 'chat', 'command',
-  'minimap', 'fullmap', 'perspective', 'screenshot', 'photomode', 'hud', 'debug', 'fullscreen',
+  'minimap', 'fullmap', 'perspective', 'zoom', 'screenshot', 'photomode', 'hud', 'debug', 'fullscreen',
 ];
 
 export const KEYBIND_LABELS = {
@@ -24,6 +24,7 @@ export const KEYBIND_LABELS = {
   minimap: 'Toggle Minimap',
   fullmap: 'Full Map View',
   perspective: 'Switch Camera',
+  zoom: 'Zoom Camera',
   screenshot: 'Take Screenshot',
   photomode: 'Photo Mode',
   hud: 'Toggle HUD',
@@ -49,6 +50,7 @@ export const KEYBIND_DEFAULTS = Object.freeze({
   minimap: 'KeyM',
   fullmap: 'KeyN',
   perspective: 'F5',
+  zoom: 'KeyG',
   screenshot: 'F2',
   photomode: 'KeyP',
   hud: 'F1',

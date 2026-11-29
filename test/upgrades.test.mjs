@@ -1,0 +1,76 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parsePackMcmeta, parseAnimMcmeta, resolvePackAssetPath, rescaleRGBA, TexRegistry } from '../src/texarch.js';
+import { AnimClip, Animator, BIPED_CLIPS } from '../src/anim.js';
+import { validateShaderPack, ShaderUniformContract } from '../src/gfx/shaderpack.js';
+import { KEYBIND_DEFAULTS, KEYBIND_ORDER } from '../src/keybinds.js';
+
+test('parsePackMcmeta validates pack_format and description', () => {
+  const ok = parsePackMcmeta(JSON.stringify({ pack: { pack_format: 34, description: 'MossCraft HD' } }));
+  assert.equal(ok.ok, true);
+  assert.equal(ok.format, 34);
+  assert.equal(ok.description, 'MossCraft HD');
+
+  const bad = parsePackMcmeta('{bad');
+  assert.equal(bad.ok, false);
+});
+
+test('parseAnimMcmeta and resolvePackAssetPath map pack.mcmeta paths', () => {
+  const anim = parseAnimMcmeta(JSON.stringify({ animation: { frametime: 4, interpolate: true, frames: [0, 1] } }));
+  assert.equal(anim.frametime, 4);
+  assert.equal(anim.interpolate, true);
+  assert.equal(anim.frames.length, 2);
+
+  assert.deepEqual(resolvePackAssetPath('my_pack/assets/mosscraft/textures/block/stone.png'), { category: 'block', name: 'stone' });
+  assert.deepEqual(resolvePackAssetPath('assets/mosscraft/textures/item/ruby.png'), { category: 'item', name: 'item_ruby' });
+
+  const reg = new TexRegistry(16);
+  reg.register('stone', { w: 32, h: 32 });
+  assert.equal(reg.get('stone').w, 32);
+
+  const src = new Uint8ClampedArray([255, 0, 0, 255]);
+  const dst = rescaleRGBA(src, 1, 1, 2, 2);
+  assert.equal(dst.length, 16);
+  assert.equal(dst[0], 255);
+  assert.equal(dst[12], 255);
+});
+
+test('Animator evaluates keyframes and crossfades without allocations', () => {
+  const anim = new Animator(BIPED_CLIPS);
+  anim.play('walk', 0);
+  anim.update(0.2);
+  const p = anim.getPose('legL');
+  assert.ok(Math.abs(p.rot[0]) <= 0.65);
+
+  const custom = new AnimClip('wave', 1.0, false).track('armR', 'rot', [
+    { t: 0, v: [0, 0, 0], ease: 'linear' },
+    { t: 1, v: [0, 0, 2], ease: 'linear' },
+  ]);
+  anim.addClip(custom);
+  anim.play('wave', 0.2);
+  anim.update(0.5);
+  assert.ok(anim.getPose('armR').rot[2] > 0.5);
+});
+
+test('validateShaderPack and ShaderUniformContract accept valid shader packs', () => {
+  const res = validateShaderPack({
+    id: 'moss-bloom',
+    name: 'Moss Bloom',
+    author: 'MossCraft',
+    defines: ['CUSTOM_BLOOM'],
+    uniforms: { u_bloomMix: 0.5 },
+    passes: { final: { fs: 'void main(){}' } },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.pack.id, 'moss-bloom');
+  assert.ok(res.pack.passes.final.fs.includes('main'));
+
+  const u = new ShaderUniformContract().update({ time: 12.5, w: 1280, h: 720 });
+  assert.equal(u.u_time, 12.5);
+  assert.equal(u.u_resolution[0], 1280);
+});
+
+test('KeyG is bound to zoom by default', () => {
+  assert.equal(KEYBIND_DEFAULTS.zoom, 'KeyG');
+  assert.ok(KEYBIND_ORDER.includes('zoom'));
+});

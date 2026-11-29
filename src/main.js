@@ -109,10 +109,11 @@ class Input {
       }
       if (!(this.locked || this.freeLook) || !this.active) return;
       const p = game.player;
+      const zoomScale = game._zoomFov && game.settings.fov ? clamp(game._zoomFov / game.settings.fov, 0.15, 1) : 1;
       const dx = clamp(e.movementX || 0, -150, 150);
       const dy = clamp(e.movementY || 0, -150, 150);
-      p.yaw += dx * f;
-      p.pitch = clamp(p.pitch + dy * f * (game.settings.invertY ? -1 : 1), -PI / 2 + 0.001, PI / 2 - 0.001);
+      p.yaw += dx * f * zoomScale;
+      p.pitch = clamp(p.pitch + dy * f * zoomScale * (game.settings.invertY ? -1 : 1), -PI / 2 + 0.001, PI / 2 - 0.001);
     });
     window.addEventListener('wheel', (e) => {
       if (this.active || (game.inWorld && !game.ui.screen && game.photoMode && game.photoMode.active)) {
@@ -752,7 +753,9 @@ class Game {
         this.chat('Commands: /gamemode <survival|creative>, /time set <day|noon|night|midnight|ticks>,', '#ffff55');
         this.chat('/tp <x> <y> <z>, /give <item> [count], /summon <mob> [count], /seed, /kill, /clear,', '#ffff55');
         this.chat('/difficulty <peaceful|easy|normal|hard>, /spawnpoint, /xp <amount>,', '#ffff55');
-        this.chat('/weather <clear|rain|thunder>, /waypoint <add|list|remove> [name]', '#ffff55');
+        this.chat('/weather <clear|rain|thunder>, /season <spring|summer|autumn|winter|auto>, /waypoint <add|list|remove>', '#ffff55');
+        this.chat('/setblock <x> <y> <z> <block>, /fill <x1> <y1> <z1> <x2> <y2> <z2> <block>', '#ffff55');
+        this.chat('/heal, /feed, /fly, /zoom <fov|reset>, /killall [mobs|items], /locate <biome|structure>, /photo, /gamerule', '#ffff55');
         break;
       case 'gamemode': case 'gm': {
         const m = (a[1] || '').toLowerCase();
@@ -850,6 +853,103 @@ class Game {
           if (!wps.length) this.chat('No waypoints set. Use /waypoint add <name>');
           else for (const wp of wps) this.chat(`- ${wp.name}: ${wp.x}, ${wp.y}, ${wp.z}`, '#55ffff');
         }
+        break;
+      }
+      case 'heal': {
+        p.health = 20; p.food = 20; p.saturation = 5; p.air = 300;
+        this.ui.dirty = true;
+        this.chat('Restored health, hunger, and air', '#55ff55');
+        break;
+      }
+      case 'feed': {
+        p.food = 20; p.saturation = 5;
+        this.ui.dirty = true;
+        this.chat('Restored hunger', '#55ff55');
+        break;
+      }
+      case 'fly': {
+        p.flying = !p.flying;
+        if (p.flying) p.vy = Math.max(0, p.vy);
+        this.chat(`Flight ${p.flying ? 'enabled' : 'disabled'}`, '#55ff55');
+        break;
+      }
+      case 'zoom': {
+        const v = (a[1] || '').toLowerCase();
+        if (v === 'reset') { this._zoomTarget = 20; this.chat('Zoom FOV reset to 20°'); }
+        else {
+          const zf = clamp(parseFloat(v) || 20, 8, 60);
+          this._zoomTarget = zf;
+          this.chat(`Zoom FOV set to ${zf}° (hold G to zoom)`);
+        }
+        break;
+      }
+      case 'killall': {
+        const mode = (a[1] || 'mobs').toLowerCase();
+        let n = 0;
+        for (const e of this.entities.list) {
+          if (mode === 'all' || (mode === 'items' && e.kind === 'item') || (mode === 'mobs' && e.kind === 'mob')) {
+            e.dead = true;
+            n++;
+          }
+        }
+        this.chat(`Removed ${n} entities (${mode})`);
+        break;
+      }
+      case 'setblock': {
+        const parseRel = (v, cur) => (v && v.startsWith('~') ? Math.floor(cur) + (parseInt(v.slice(1), 10) || 0) : parseInt(v, 10));
+        const x = parseRel(a[1], p.x), y = parseRel(a[2], p.y), z = parseRel(a[3], p.z);
+        const key = (a[4] || '').toLowerCase().replace(/^[a-z0-9_-]+:/, '');
+        const bid = itemByKey.get(key);
+        if ([x, y, z].some(Number.isNaN) || bid === undefined || bid >= BLOCK_CAP) return err('Usage: /setblock <x|~> <y|~> <z|~> <block>');
+        w.setBlock(x, y, z, bid, 0, true);
+        this.chat(`Set block at ${x}, ${y}, ${z} to ${blocks[bid].name}`);
+        break;
+      }
+      case 'fill': {
+        if (a.length < 8) return err('Usage: /fill <x1> <y1> <z1> <x2> <y2> <z2> <block>');
+        const parseRel = (v, cur) => (v && v.startsWith('~') ? Math.floor(cur) + (parseInt(v.slice(1), 10) || 0) : parseInt(v, 10));
+        const x1 = parseRel(a[1], p.x), y1 = parseRel(a[2], p.y), z1 = parseRel(a[3], p.z);
+        const x2 = parseRel(a[4], p.x), y2 = parseRel(a[5], p.y), z2 = parseRel(a[6], p.z);
+        const key = (a[7] || '').toLowerCase().replace(/^[a-z0-9_-]+:/, '');
+        const bid = itemByKey.get(key);
+        if ([x1, y1, z1, x2, y2, z2].some(Number.isNaN) || bid === undefined || bid >= BLOCK_CAP) return err('Invalid coordinates or block');
+        const xa = Math.min(x1, x2), xb = Math.max(x1, x2);
+        const ya = Math.max(0, Math.min(y1, y2)), yb = Math.min(127, Math.max(y1, y2));
+        const za = Math.min(z1, z2), zb = Math.max(z1, z2);
+        const vol = (xb - xa + 1) * (yb - ya + 1) * (zb - za + 1);
+        if (vol > 4096) return err(`Too many blocks (${vol} > 4096 max)`);
+        for (let x = xa; x <= xb; x++) for (let y = ya; y <= yb; y++) for (let z = za; z <= zb; z++) w.setBlock(x, y, z, bid, 0, true);
+        this.chat(`Filled ${vol} blocks with ${blocks[bid].name}`);
+        break;
+      }
+      case 'locate': {
+        const q = (a[1] || '').toLowerCase();
+        if (!q) return err('Usage: /locate <biome>');
+        let best = null, bestD = 1e9;
+        for (let dx = -384; dx <= 384; dx += 24) for (let dz = -384; dz <= 384; dz += 24) {
+          const sx = Math.floor(p.x + dx), sz = Math.floor(p.z + dz);
+          const bName = (w.gen.biomeName ? w.gen.biomeName(sx, sz) : '').toLowerCase();
+          if (bName.includes(q)) {
+            const d = dx * dx + dz * dz;
+            if (d < bestD) { bestD = d; best = { x: sx, z: sz, name: bName }; }
+          }
+        }
+        if (!best) return err(`Could not find biome matching '${q}' nearby`);
+        this.chat(`Nearest ${best.name} is at ${best.x}, ~, ${best.z} (${Math.round(Math.sqrt(bestD))} blocks away)`, '#55ff55');
+        break;
+      }
+      case 'photo': {
+        if (this.photoMode) this.photoMode.toggle();
+        break;
+      }
+      case 'gamerule': {
+        const rules = (this.meta.gamerules = this.meta.gamerules || { keepInventory: false, doDaylightCycle: true, doWeatherCycle: true });
+        const r = a[1];
+        if (!r || !(r in rules)) return err(`Rules: ${Object.keys(rules).join(', ')}`);
+        if (a[2] === undefined) { this.chat(`Gamerule ${r} is currently ${rules[r]}`); break; }
+        rules[r] = a[2].toLowerCase() === 'true';
+        this.saveWorld();
+        this.chat(`Gamerule ${r} = ${rules[r]}`, '#55ff55');
         break;
       }
       default: {
@@ -1062,8 +1162,12 @@ class Game {
       if (ent && (!hit || ent.dist < hit.dist)) this.target = { entity: ent.entity };
       else if (hit) this.target = hit;
     }
-    // camera
-    const cam = inPhoto ? pm.cam : { x: ex, y: ey, z: ez, yaw: p.yaw, pitch: p.pitch, fov: s.fov * lerp(p.pfovMod, p.fovMod, alpha), roll: 0, bob: null };
+    // camera (with smooth G-key zoom)
+    const baseFov = s.fov * lerp(p.pfovMod, p.fovMod, alpha);
+    const zoomHeld = !inPhoto && !this.ui.screen && this.input.actionDown('zoom');
+    const targetFov = zoomHeld ? (this._zoomTarget || 20) : baseFov;
+    this._zoomFov = lerp(this._zoomFov || baseFov, targetFov, 0.25);
+    const cam = inPhoto ? pm.cam : { x: ex, y: ey, z: ez, yaw: p.yaw, pitch: p.pitch, fov: this._zoomFov, roll: 0, bob: null };
     if (!inPhoto) {
       if (this.view !== 0) {
         const sgn = this.view === 1 ? -1 : 1;

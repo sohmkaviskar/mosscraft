@@ -190,6 +190,14 @@ export class PhotoMode {
     this.guide = (game && game.settings && game.settings.photoGuide) || 'none';
     this.ssaaScale = (game && game.settings && game.settings.photoDefaultScale) || 1;
     this.transparentSky = false;
+    this.orbitMode = false;
+    this.orbitDist = 8;
+    this.videoFps = 30;
+    this.videoMbps = 12;
+    this.recording = false;
+    this._recorder = null;
+    this._recChunks = [];
+    this._recStream = null;
 
     this.dof = { enabled: false, focusDist: 12, aperture: 1.5, maxBlur: 0.6, bokeh: true };
     this.fx = { enabled: false, filter: 0, intensity: 1.0, grain: 0.0, vignette: 0.0, aberration: 0.0, letterbox: 0.0, exposure: 1.0, contrast: 1.0 };
@@ -395,6 +403,27 @@ export class PhotoMode {
     }
 
     if (!input) return;
+    if (this.orbitMode && this.game && this.game.player) {
+      const p = this.game.player;
+      const tx = p.x, ty = p.y + p.eyeH * 0.7, tz = p.z;
+      if (input.wheel) {
+        this.orbitDist = clamp(this.orbitDist * (input.wheel > 0 ? 1.12 : 0.89), 2, 48);
+        input.wheel = 0;
+        this._domDirty = true;
+      }
+      const arrowX = (input.down('ArrowRight') ? 1 : 0) - (input.down('ArrowLeft') ? 1 : 0);
+      const arrowY = (input.down('ArrowDown') ? 1 : 0) - (input.down('ArrowUp') ? 1 : 0);
+      if (arrowX || arrowY) {
+        this.cam.yaw += arrowX * 2.0 * dt;
+        this.cam.pitch = clamp(this.cam.pitch + arrowY * 1.5 * dt, -Math.PI / 2 + 0.05, Math.PI / 2 - 0.05);
+      }
+      const sy = Math.sin(this.cam.yaw), cy = Math.cos(this.cam.yaw);
+      const cp = Math.cos(this.cam.pitch), sp = Math.sin(this.cam.pitch);
+      this.cam.x = tx + sy * cp * this.orbitDist;
+      this.cam.y = ty + sp * this.orbitDist;
+      this.cam.z = tz - cy * cp * this.orbitDist;
+      return;
+    }
     if (input.wheel) {
       this.speed = clamp(this.speed * (input.wheel < 0 ? 1.15 : 0.87), 1.5, 60);
       input.wheel = 0;
@@ -430,5 +459,69 @@ export class PhotoMode {
       this.cam.y += (vy / len) * spd;
       this.cam.z += (vz / len) * spd;
     }
+  }
+
+  startVideoRecording(fps = this.videoFps, mbps = this.videoMbps) {
+    const g = this.game;
+    const canvas = g && g.renderer && g.renderer.canvas;
+    if (this.recording || !canvas || typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+      if (g && g.notify) g.notify('Video recording not supported in this browser');
+      return false;
+    }
+    const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+      ? 'video/webm;codecs=vp9'
+      : (MediaRecorder.isTypeSupported('video/webm;codecs=vp8') ? 'video/webm;codecs=vp8' : 'video/webm');
+    try {
+      this._recStream = canvas.captureStream(fps);
+      this._recChunks = [];
+      this._recorder = new MediaRecorder(this._recStream, { mimeType: mime, videoBitsPerSecond: mbps * 1_000_000 });
+      this._recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) this._recChunks.push(e.data); };
+      this._recorder.onstop = () => {
+        const blob = new Blob(this._recChunks, { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `mosscraft-video-${Date.now()}.webm`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+        if (this._recStream) for (const tr of this._recStream.getTracks()) tr.stop();
+        this._recStream = null;
+        this._recorder = null;
+        this._recChunks = [];
+        this.recording = false;
+        this._domDirty = true;
+        if (g && g.notify) g.notify('Saved WebM video clip');
+      };
+      this._recorder.start(250);
+      this.recording = true;
+      this._domDirty = true;
+      return true;
+    } catch (e) {
+      this.recording = false;
+      return false;
+    }
+  }
+
+  stopVideoRecording() {
+    if (!this.recording || !this._recorder) return false;
+    try {
+      if (this._recorder.state !== 'inactive') this._recorder.stop();
+    } catch (e) { /* ignore */ }
+    this.recording = false;
+    this._domDirty = true;
+    return true;
+  }
+
+  exportPathVideo() {
+    if (this.path.keys.length < 2) {
+      if (this.game && this.game.notify) this.game.notify('Add at least 2 keyframes to export path video');
+      return false;
+    }
+    this.playTime = 0;
+    this.playing = true;
+    const totalMs = Math.ceil(totalPathDuration(this.path.keys, false) * 1000) + 150;
+    if (!this.startVideoRecording(this.videoFps, this.videoMbps)) return false;
+    setTimeout(() => { this.stopVideoRecording(); }, totalMs);
+    return true;
   }
 }

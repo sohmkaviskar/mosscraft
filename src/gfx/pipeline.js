@@ -10,6 +10,7 @@ import { RenderTargets } from './targets.js';
 import { bloomChain } from './bloommath.js';
 import { POST_VS, POST_FS } from './glsl/post.js';
 import { BLOOM_FS } from './glsl/bloom.js';
+import { ShaderUniformContract } from './shaderpack.js';
 
 // Shader sources by pass name. "composite" passes build the bloom chain; "final" shows the result.
 // The gbuffers_* passes reuse the renderer's own programs and are added as the tiers need them.
@@ -60,6 +61,34 @@ export class ShaderPipeline {
     this.noticed = new Set();
     this.programs = {};
     this.stats = { setups: 0, failures: 0 };
+    this.customPack = null;
+    this.uniforms = new ShaderUniformContract();
+  }
+
+  applyShaderPack(pack) {
+    if (!pack || !pack.passes) return false;
+    this.customPack = pack;
+    const sources = { ...PASS_SOURCES };
+    for (const [slot, ov] of Object.entries(pack.passes)) {
+      if (!sources[slot]) continue;
+      sources[slot] = {
+        ...sources[slot],
+        vs: ov.vs || sources[slot].vs,
+        fs: ov.fs || sources[slot].fs,
+      };
+    }
+    this.variants.clear();
+    this.variants = new VariantManager((vs, fs) => this.r._program(vs, fs), sources);
+    if (this.requested === 'off') this.requested = 'low';
+    this._setup();
+    return this.effective !== 'off';
+  }
+
+  clearShaderPack() {
+    this.customPack = null;
+    this.variants.clear();
+    this.variants = new VariantManager((vs, fs) => this.r._program(vs, fs), PASS_SOURCES);
+    this._setup();
   }
 
   get active() {

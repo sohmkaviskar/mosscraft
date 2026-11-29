@@ -434,13 +434,25 @@ function special(id, meta, idx, x, y, z, d, col, wx, wz) {
       break;
     }
     case SH.LADDER: {
-      const t = p16, k = meta & 3, light = pl[idx];
-      quv.set([0, 1, 1, 1, 1, 0, 0, 0]);
-      if (k === 0) qp.set([x, y, z + t, x + 1, y, z + t, x + 1, y + 1, z + t, x, y + 1, z + t]);
-      else if (k === 1) qp.set([x + 1 - t, y, z, x + 1 - t, y, z + 1, x + 1 - t, y + 1, z + 1, x + 1 - t, y + 1, z]);
-      else if (k === 2) qp.set([x + 1, y, z + 1 - t, x, y, z + 1 - t, x, y + 1, z + 1 - t, x + 1, y + 1, z + 1 - t]);
-      else qp.set([x + t, y, z + 1, x + t, y, z, x + t, y + 1, z, x + t, y + 1, z + 1]);
-      quad(OPQ, d.faces[0], qp, quv, light, 0.85, 0xffffff, 4, true);
+      const t = p16, k = meta & 3;
+      // 3D ladder: two vertical side rails + four horizontal rungs
+      if (k === 0 || k === 2) {
+        const z0 = k === 0 ? 0 : 1 - t, z1 = k === 0 ? t : 1;
+        box(OPQ, idx, x, y, z, 2 * p16, 0, z0, 4 * p16, 1, z1, d.faces, 63, 0xffffff, 4);
+        box(OPQ, idx, x, y, z, 12 * p16, 0, z0, 14 * p16, 1, z1, d.faces, 63, 0xffffff, 4);
+        for (let r = 0; r < 4; r++) {
+          const ry = (1 + r * 4) * p16;
+          box(OPQ, idx, x, y, z, 4 * p16, ry, z0, 12 * p16, ry + 1.5 * p16, z1, d.faces, 63, 0xffffff, 4);
+        }
+      } else {
+        const x0 = k === 3 ? 0 : 1 - t, x1 = k === 3 ? t : 1;
+        box(OPQ, idx, x, y, z, x0, 0, 2 * p16, x1, 1, 4 * p16, d.faces, 63, 0xffffff, 4);
+        box(OPQ, idx, x, y, z, x0, 0, 12 * p16, x1, 1, 14 * p16, d.faces, 63, 0xffffff, 4);
+        for (let r = 0; r < 4; r++) {
+          const ry = (1 + r * 4) * p16;
+          box(OPQ, idx, x, y, z, x0, ry, 4 * p16, x1, ry + 1.5 * p16, 12 * p16, d.faces, 63, 0xffffff, 4);
+        }
+      }
       break;
     }
     case SH.FENCE: {
@@ -504,7 +516,9 @@ function special(id, meta, idx, x, y, z, d, col, wx, wz) {
       box(OPQ, idx, x, y, z, 5 * p16, 0, 6 * p16, 11 * p16, meta & 8 ? p16 : 2 * p16, 10 * p16, d.faces, 63, 0xffffff, 4);
       break;
     case SH.CHAIN:
-      box(OPQ, idx, x, y, z, 6.5 * p16, 0, 6.5 * p16, 9.5 * p16, 1, 9.5 * p16, d.faces, 63, 0xffffff, 4);
+      // 3D crossed chain links
+      box(OPQ, idx, x, y, z, 6.5 * p16, 0, 7.2 * p16, 9.5 * p16, 1, 8.8 * p16, d.faces, 63, 0xffffff, 4);
+      box(OPQ, idx, x, y, z, 7.2 * p16, 0, 6.5 * p16, 8.8 * p16, 1, 9.5 * p16, d.faces, 63, 0xffffff, 4);
       break;
     case SH.BOX: {
       const b = d.selBox || [0, 0, 0, 1, 1, 1];
