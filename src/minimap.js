@@ -4,10 +4,20 @@ import { BIOME } from './worldgen.js';
 
 const MAP_SIZE = 60;
 const HALF = MAP_SIZE >> 1;
-const FULL_2D_SIZE = 320;
-const FULL_2D_HALF = FULL_2D_SIZE >> 1;
 const DIO_W = 860;
 const DIO_H = 560;
+
+let _dioCap = 0;
+let _dioHeights = new Int16Array(0);
+let _dioIds = new Uint16Array(0);
+let _dioDepths = new Uint8Array(0);
+function ensureDioBuffers(len) {
+  if (len <= _dioCap) return;
+  _dioCap = len;
+  _dioHeights = new Int16Array(len);
+  _dioIds = new Uint16Array(len);
+  _dioDepths = new Uint8Array(len);
+}
 
 function blockMapColor(id) {
   if (!id) return [20, 26, 38];
@@ -71,19 +81,25 @@ export function sampleSurface(world, wx, wz, fillUnloaded = true) {
   return { y: gh, id: B.GRASS, depth: 0 };
 }
 
-function renderMap2D(ctx, img, size, half, world, player, waypoints, withLabels = false, zoom = 1, panX = 0, panZ = 0, fillUnloaded = true) {
-  const px = Math.floor(player.x + panX);
-  const pz = Math.floor(player.z + panZ);
+function renderMap2D(ctx, img, w, h, world, player, waypoints, withLabels = false, zoom = 1, panX = 0, panZ = 0, fillUnloaded = true, destCtx = null, destW = 0, destH = 0) {
+  const cxW = player.x + panX;
+  const czW = player.z + panZ;
+  const px = Math.floor(cxW);
+  const pz = Math.floor(czW);
+  const fracX = cxW - px;
+  const fracZ = czW - pz;
+  const halfW = w * 0.5;
+  const halfH = h * 0.5;
   const data = img.data;
   const scale = withLabels ? Math.max(0.2, 1 / Math.max(0.15, zoom)) : 1;
 
-  for (let py = 0; py < size; py++) {
-    const dz = (py - half) * scale;
+  for (let py = 0; py < h; py++) {
+    const dz = (py - halfH) * scale + fracZ;
     const wz = Math.floor(pz + dz);
-    for (let px0 = 0; px0 < size; px0++) {
-      const dx = (px0 - half) * scale;
+    for (let px0 = 0; px0 < w; px0++) {
+      const dx = (px0 - halfW) * scale + fracX;
       const wx = Math.floor(px + dx);
-      const idx = (py * size + px0) * 4;
+      const idx = (py * w + px0) * 4;
       const colData = sampleSurface(world, wx, wz, fillUnloaded);
       if (!colData) {
         data[idx] = 18; data[idx + 1] = 20; data[idx + 2] = 26; data[idx + 3] = 255;
@@ -102,59 +118,66 @@ function renderMap2D(ctx, img, size, half, world, player, waypoints, withLabels 
   }
   ctx.putImageData(img, 0, 0);
 
+  const outCtx = destCtx || ctx;
+  const outW = destCtx ? destW : w;
+  const outH = destCtx ? destH : h;
+  const sx = outW / w;
+  const sy = outH / h;
+  if (destCtx) {
+    destCtx.imageSmoothingEnabled = true;
+    destCtx.drawImage(ctx.canvas, 0, 0, outW, outH);
+  }
+
   for (const wp of waypoints) {
-    const rx = Math.round((wp.x - px) / scale) + half;
-    const rz = Math.round((wp.z - pz) / scale) + half;
-    if (rx >= 1 && rx < size - 1 && rz >= 1 && rz < size - 1) {
-      ctx.fillStyle = '#ff55ff';
-      ctx.fillRect(rx - 1, rz - 1, 3, 3);
+    const rx = ((wp.x - cxW) / scale + halfW) * sx;
+    const rz = ((wp.z - czW) / scale + halfH) * sy;
+    if (rx >= 2 && rx < outW - 2 && rz >= 2 && rz < outH - 2) {
+      outCtx.fillStyle = '#ff55ff';
+      outCtx.fillRect(rx - (withLabels ? 3 : 1), rz - (withLabels ? 3 : 1), withLabels ? 6 : 3, withLabels ? 6 : 3);
       if (withLabels && wp.name) {
-        ctx.font = '8px monospace';
-        ctx.fillStyle = '#000';
-        ctx.fillText(wp.name, rx + 4, rz + 3);
-        ctx.fillStyle = '#ffff88';
-        ctx.fillText(wp.name, rx + 3, rz + 2);
+        outCtx.font = 'bold 11px monospace';
+        outCtx.fillStyle = '#000';
+        outCtx.fillText(wp.name, rx + 7, rz + 4);
+        outCtx.fillStyle = '#ffff88';
+        outCtx.fillText(wp.name, rx + 6, rz + 3);
       }
     }
   }
 
-  const plRx = Math.round((player.x - px) / scale) + half;
-  const plRz = Math.round((player.z - pz) / scale) + half;
-  if (plRx >= -4 && plRx <= size + 4 && plRz >= -4 && plRz <= size + 4) {
-    ctx.save();
-    ctx.translate(plRx + 0.5, plRz + 0.5);
-    ctx.rotate(-player.yaw + Math.PI);
-    ctx.fillStyle = '#ffff55';
-    ctx.beginPath();
-    ctx.moveTo(0, -4);
-    ctx.lineTo(3, 3);
-    ctx.lineTo(0, 1.5);
-    ctx.lineTo(-3, 3);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
+  const plRx = ((player.x - cxW) / scale + halfW) * sx;
+  const plRz = ((player.z - czW) / scale + halfH) * sy;
+  if (plRx >= -8 && plRx <= outW + 8 && plRz >= -8 && plRz <= outH + 8) {
+    const ms = withLabels ? 1.8 : 1;
+    outCtx.save();
+    outCtx.translate(plRx, plRz);
+    outCtx.rotate(-player.yaw + Math.PI);
+    outCtx.fillStyle = '#ffff55';
+    outCtx.strokeStyle = '#000';
+    outCtx.lineWidth = withLabels ? 1.5 : 0;
+    outCtx.beginPath();
+    outCtx.moveTo(0, -4 * ms);
+    outCtx.lineTo(3 * ms, 3 * ms);
+    outCtx.lineTo(0, 1.5 * ms);
+    outCtx.lineTo(-3 * ms, 3 * ms);
+    outCtx.closePath();
+    outCtx.fill();
+    if (withLabels) outCtx.stroke();
+    outCtx.restore();
   }
 }
 
-// 3D Isometric Diorama renderer (supports full zoom 0.15x..5x, panning, and seamless worldgen chunks)
+// 3D Isometric Diorama renderer (supports full zoom 0.15x..5x, smooth sub-block panning, and edge-to-edge fill)
 function renderDiorama3D(ctx, w, h, world, player, waypoints, rot = 0, zoom = 1, panX = 0, panZ = 0, fillUnloaded = true) {
   ctx.fillStyle = '#141922';
   ctx.fillRect(0, 0, w, h);
 
-  const px = Math.floor(player.x + panX);
+  const cxW = player.x + panX;
+  const czW = player.z + panZ;
+  const px = Math.floor(cxW);
   const py = Math.floor(player.y);
-  const pz = Math.floor(player.z + panZ);
-
-  // Adaptive step when zoomed far out so full zoom covers ~480x480 blocks cleanly at 60 FPS
-  const step = zoom < 0.35 ? 3 : zoom < 0.65 ? 2 : 1;
-  const halfBlocks = Math.min(240, Math.max(20, Math.round((w * 0.43) / (4.6 * zoom))));
-  const rad = Math.floor(halfBlocks / step);
-  const tw = 4.6 * zoom * step;
-  const th = 2.3 * zoom * step;
-  const ty = 3.2 * zoom;
-  const baseY = py;
-  const cx = w * 0.5;
-  const cy = h * 0.54;
+  const pz = Math.floor(czW);
+  const fracX = cxW - px;
+  const fracZ = czW - pz;
 
   const rotCoord = (dx, dz) => {
     if (rot === 1) return [-dz, dx];
@@ -169,10 +192,25 @@ function renderDiorama3D(ctx, w, h, world, player, waypoints, rot = 0, zoom = 1,
     return [rx, rz];
   };
 
+  // Size radius to cover all 4 screen corners with zero cut borders, adapting step to stay 60 FPS
+  const baseTw = 4.6 * zoom;
+  const baseTh = 2.3 * zoom;
+  const neededBlocks = Math.ceil(w / (2 * baseTw) + h / (2 * baseTh)) + 10;
+  const step = Math.max(1, Math.ceil(neededBlocks / 72));
+  const rad = Math.min(78, Math.ceil(neededBlocks / step));
+  const tw = baseTw * step;
+  const th = baseTh * step;
+  const ty = 3.2 * zoom;
+  const baseY = py;
+  const [fRx, fRz] = rotCoord(fracX, fracZ);
+  const cx = w * 0.5 - (fRx - fRz) * baseTw;
+  const cy = h * 0.54 - (fRx + fRz) * baseTh;
+
   const dim = rad * 2 + 1;
-  const heights = new Int16Array(dim * dim);
-  const ids = new Uint16Array(dim * dim);
-  const depths = new Uint8Array(dim * dim);
+  ensureDioBuffers(dim * dim);
+  const heights = _dioHeights;
+  const ids = _dioIds;
+  const depths = _dioDepths;
 
   for (let rz = -rad; rz <= rad; rz++) {
     for (let rx = -rad; rx <= rad; rx++) {
@@ -314,8 +352,12 @@ export class Minimap {
     this.mode3d = true;
     this.rot = 0;
     this.zoom = 1.0;
+    this.targetZoom = 1.0;
     this.panX = 0;
     this.panZ = 0;
+    this.targetPanX = 0;
+    this.targetPanZ = 0;
+    this._animId = 0;
     this.fullGen = true;
 
     this.fullWrap = document.createElement('div');
@@ -343,18 +385,18 @@ export class Minimap {
       this._renderFullNow();
     });
     mkBtn('Zoom +', () => {
-      this.zoom = Math.min(5.0, +(this.zoom * 1.28).toFixed(2));
-      this._renderFullNow();
+      this.targetZoom = Math.min(5.0, this.targetZoom * 1.28);
+      this._scheduleAnim();
     });
     mkBtn('Zoom -', () => {
-      this.zoom = Math.max(0.15, +(this.zoom * 0.78).toFixed(2));
-      this._renderFullNow();
+      this.targetZoom = Math.max(0.15, this.targetZoom * 0.78);
+      this._scheduleAnim();
     });
     mkBtn('Reset View', () => {
-      this.zoom = 1.0;
-      this.panX = 0;
-      this.panZ = 0;
-      this._renderFullNow();
+      this.targetZoom = 1.0;
+      this.targetPanX = 0;
+      this.targetPanZ = 0;
+      this._scheduleAnim();
     });
     mkBtn('Full Chunks: ON', (b) => {
       this.fullGen = !this.fullGen;
@@ -368,12 +410,14 @@ export class Minimap {
     this.fullCanvas.width = DIO_W;
     this.fullCanvas.height = DIO_H;
     this.fullCtx = this.fullCanvas.getContext('2d');
-    this.fullImg2d = this.fullCtx.createImageData(FULL_2D_SIZE, FULL_2D_SIZE);
+    this._off2d = document.createElement('canvas');
+    this._off2dCtx = this._off2d.getContext('2d');
+    this.fullImg2d = null;
     this.fullCanvas.addEventListener('wheel', (e) => {
       e.preventDefault();
       const f = e.deltaY < 0 ? 1.18 : 0.85;
-      this.zoom = Math.max(0.15, Math.min(5.0, +(this.zoom * f).toFixed(2)));
-      this._renderFullNow();
+      this.targetZoom = Math.max(0.15, Math.min(5.0, this.targetZoom * f));
+      this._scheduleAnim();
     }, { passive: false });
 
     // Drag-to-pan across full map
@@ -397,15 +441,18 @@ export class Minimap {
         if (this.rot === 1) { wx = rzD; wz = -rxD; }
         else if (this.rot === 2) { wx = -rxD; wz = -rzD; }
         else if (this.rot === 3) { wx = -rzD; wz = rxD; }
-        this.panX += wx; this.panZ += wz;
+        this.targetPanX += wx; this.targetPanZ += wz;
       } else {
-        const s = 1 / Math.max(0.15, this.zoom);
-        this.panX -= dx * s;
-        this.panZ -= dy * s;
+        const s = Math.max(0.2, 1 / Math.max(0.15, this.zoom)) * 0.5;
+        this.targetPanX -= dx * s;
+        this.targetPanZ -= dy * s;
       }
-      this._renderFullNow();
+      this._scheduleAnim();
     });
     window.addEventListener('mouseup', () => { dragging = false; });
+    window.addEventListener('resize', () => {
+      if (this.isFullOpen()) this._renderFullNow();
+    });
 
     this.fullInfo = document.createElement('div');
     this.fullInfo.className = 'fullmap-hint';
@@ -419,25 +466,50 @@ export class Minimap {
     this._lastArgs = null;
   }
 
+  _scheduleAnim() {
+    if (this._animId || !this.isFullOpen()) return;
+    const step = () => {
+      this._animId = 0;
+      if (!this.isFullOpen()) return;
+      const dz = this.targetZoom - this.zoom;
+      const dx = this.targetPanX - this.panX;
+      const dy = this.targetPanZ - this.panZ;
+      if (Math.abs(dz) > 0.002 || Math.abs(dx) > 0.02 || Math.abs(dy) > 0.02) {
+        this.zoom += dz * 0.25;
+        this.panX += dx * 0.38;
+        this.panZ += dy * 0.38;
+        this._renderFullNow();
+        this._animId = requestAnimationFrame(step);
+      } else {
+        this.zoom = this.targetZoom;
+        this.panX = this.targetPanX;
+        this.panZ = this.targetPanZ;
+        this._renderFullNow();
+      }
+    };
+    this._animId = requestAnimationFrame(step);
+  }
+
   _renderFullNow() {
     if (!this._lastArgs) return;
     const { world, player, waypoints } = this._lastArgs;
+    const vw = Math.max(320, (this.fullCanvas.clientWidth || window.innerWidth) | 0);
+    const vh = Math.max(240, (this.fullCanvas.clientHeight || window.innerHeight) | 0);
+    if (this.fullCanvas.width !== vw || this.fullCanvas.height !== vh) {
+      this.fullCanvas.width = vw;
+      this.fullCanvas.height = vh;
+    }
     if (this.mode3d) {
-      const vw = Math.max(DIO_W, (window.innerWidth - 20) | 0);
-      const vh = Math.max(DIO_H, (window.innerHeight - 76) | 0);
-      if (this.fullCanvas.width !== vw || this.fullCanvas.height !== vh) {
-        this.fullCanvas.width = vw;
-        this.fullCanvas.height = vh;
-      }
       renderDiorama3D(this.fullCtx, vw, vh, world, player, waypoints, this.rot, this.zoom, this.panX, this.panZ, this.fullGen);
     } else {
-      const side = Math.max(FULL_2D_SIZE, Math.min(720, Math.min(window.innerWidth - 20, window.innerHeight - 76) | 0));
-      if (this.fullCanvas.width !== side || this.fullCanvas.height !== side) {
-        this.fullCanvas.width = side;
-        this.fullCanvas.height = side;
-        this.fullImg2d = this.fullCtx.createImageData(side, side);
+      const rw = Math.max(160, Math.round(vw * 0.5));
+      const rh = Math.max(120, Math.round(vh * 0.5));
+      if (this._off2d.width !== rw || this._off2d.height !== rh || !this.fullImg2d) {
+        this._off2d.width = rw;
+        this._off2d.height = rh;
+        this.fullImg2d = this._off2dCtx.createImageData(rw, rh);
       }
-      renderMap2D(this.fullCtx, this.fullImg2d, side, side >> 1, world, player, waypoints, true, this.zoom, this.panX, this.panZ, this.fullGen);
+      renderMap2D(this._off2dCtx, this.fullImg2d, rw, rh, world, player, waypoints, true, this.zoom, this.panX, this.panZ, this.fullGen, this.fullCtx, vw, vh);
     }
     const season = world.getSeason ? ` | ${world.getSeason().name} (Day ${world.getSeason().day})` : '';
     this.fullInfo.textContent = `Pos: ${Math.floor(player.x)}, ${Math.floor(player.y)}, ${Math.floor(player.z)}${season} | Zoom: ${this.zoom.toFixed(2)}x | Drag: Pan | Wheel: Zoom | N/Esc: Close`;
@@ -478,7 +550,7 @@ export class Minimap {
     if (this.wrap.classList.contains('hidden') || !world || !player) return;
     if ((this._tick++ & 3) !== 0) return;
 
-    renderMap2D(this.ctx, this.img, MAP_SIZE, HALF, world, player, waypoints, false, 1, 0, 0, this.fullGen);
+    renderMap2D(this.ctx, this.img, MAP_SIZE, MAP_SIZE, world, player, waypoints, false, 1, 0, 0, this.fullGen);
     this.coords.textContent = `${Math.floor(player.x)}, ${Math.floor(player.y)}, ${Math.floor(player.z)}`;
   }
 }

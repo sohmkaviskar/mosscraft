@@ -19,6 +19,7 @@ import { platform } from './platform.js';
 import { sanitizeShaderSettings, RT_TIERS, RT_LABELS } from './gfx/tiers.js';
 import { OPTION_DEFAULTS, sanitizeOptions, frameGate, FOG_START, CROSSHAIR_SCALE } from './options.js';
 import { KEYBIND_DEFAULTS, sanitizeKeybinds } from './keybinds.js';
+import { activeShaderPackId, applyShaderPack } from './mods.js';
 import { ControllerSys } from './controller.js';
 import { createGameCore } from './core/index.js';
 import { JournalTracker } from './journal.js';
@@ -358,6 +359,14 @@ class Input {
         g.settings.showMinimap = !g.settings.showMinimap;
         if (ui.minimap) ui.minimap.setVisible(!!g.settings.showMinimap && g.inWorld && !ui.hudHidden);
         g.saveSettings();
+        return;
+      }
+      if (e.code === kb.shaders) {
+        const nextId = activeShaderPackId(g.settings) === 'off-vanilla' ? 'moss-shader' : 'off-vanilla';
+        applyShaderPack(g.settings, nextId);
+        g.applySettings();
+        g.saveSettings();
+        g.notify(nextId === 'moss-shader' ? 'Shaders: Moss Shader v1.0.1' : 'Shaders: OFF');
         return;
       }
       this.fresh.add(e.code);
