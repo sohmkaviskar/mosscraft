@@ -536,24 +536,30 @@ const stoneBricks = (im, r) => {
 };
 T('stone_bricks', stoneBricks);
 T('mossy_stone_bricks', mossify('stone_bricks'));
-const drawGlass = (im, mask = 0, fillAlpha = 0) => {
+const drawGlass = (im, mask = 0) => {
   const top = !(mask & 1), right = !(mask & 2), bottom = !(mask & 4), left = !(mask & 8);
-  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-    if ((top && y === 0) || (left && x === 0)) { im.set(x, y, 0xe8f8fb, fillAlpha ? 225 : 255); continue; }
-    if ((bottom && y === 15) || (right && x === 15)) { im.set(x, y, 0xa7c9cf, fillAlpha ? 225 : 255); continue; }
-    if ((x === 3 && y === 5) || (x === 4 && y === 4) || (x === 5 && y === 3) || (x === 4 && y === 7) || (x === 5 && y === 6)) {
-      im.set(x, y, fillAlpha ? 0xffffff : 0xe0f6fa, fillAlpha ? 150 : 255); continue;
+  im.each((x, y) => {
+    if ((top && y === 0) || (left && x === 0)) return 0xe8f8fb;
+    if ((bottom && y === 15) || (right && x === 15)) return 0xa7c9cf;
+    if ((x === 3 && y === 5) || (x === 4 && y === 4) || (x === 5 && y === 3) || (x === 4 && y === 7) || (x === 5 && y === 6)) return 0xe0f6fa;
+    if ((x === 11 && y === 11) || (x === 12 && y === 10) || (x === 10 && y === 12)) return 0xcdeaf0;
+    return -1;
+  });
+};
+T('glass', (im) => drawGlass(im, 0));
+for (let m = 0; m < 16; m++) T('glass_ctm_' + m, (im) => drawGlass(im, m));
+const drawStainedGlass = (im, mask = 0) => {
+  const top = !(mask & 1), right = !(mask & 2), bottom = !(mask & 4), left = !(mask & 8);
+  for (let y = 0; y < 16; y++) {
+    for (let x = 0; x < 16; x++) {
+      if ((top && y === 0) || (left && x === 0)) im.set(x, y, 0xf2f6fa, 240);
+      else if ((bottom && y === 15) || (right && x === 15)) im.set(x, y, 0xb8c4d0, 240);
+      else if ((x === 3 && y === 3) || (x === 4 && y === 2) || (x === 12 && y === 12)) im.set(x, y, 0xffffff, 200);
+      else im.set(x, y, 0xd8dce0, 140);
     }
-    if ((x === 11 && y === 11) || (x === 12 && y === 10) || (x === 10 && y === 12)) {
-      im.set(x, y, fillAlpha ? 0xf0f8ff : 0xcdeaf0, fillAlpha ? 140 : 255); continue;
-    }
-    if (fillAlpha > 0) im.set(x, y, 0xffffff, fillAlpha);
-    else im.set(x, y, 0, 0);
   }
 };
-T('glass', (im) => drawGlass(im, 0, 0));
-for (let m = 0; m < 16; m++) T('glass_ctm_' + m, (im) => drawGlass(im, m, 0));
-for (let m = 0; m < 16; m++) T('stained_glass_ctm_' + m, (im) => drawGlass(im, m, 115));
+for (let m = 0; m < 16; m++) T('glass_stained_ctm_' + m, (im) => drawStainedGlass(im, m));
 T('tnt_side', (im, r) => {
   im.each((x, y) => {
     if (y >= 5 && y <= 10) return y === 5 || y === 10 ? 0xcfcfcf : 0xeeeeee;
@@ -1345,7 +1351,7 @@ export function loadFolderPack(fileList, onReady, extraNames = []) {
     mcmetaFile.text().then((txt) => { packInfo = parsePackMcmeta(txt); }).catch(() => {}).finally(doneOne);
   }
   for (const name of names) {
-    if (name.startsWith('glass_ctm_') || name.startsWith('stained_glass_ctm_') || name.startsWith('p_') || name.startsWith('crack_')) continue;
+    if (name.startsWith('glass_ctm_') || name.startsWith('p_') || name.startsWith('crack_')) continue;
     const rel = (name.startsWith('item_') ? `item/${name.slice(5)}.png` : `block/${name}.png`).toLowerCase();
     const file = byRel.get(rel) || byName.get(name.toLowerCase()) || byRel.get(`${name.toLowerCase()}.png`);
     if (!file) continue;

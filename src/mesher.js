@@ -175,11 +175,13 @@ function cube(id, meta, idx, x, y, z, d, col) {
   for (let f = 0; f < 6; f++) {
     const fi = idx + NOFF[f];
     const nid = pb[fi];
-    if (OPAQUE[nid] || (nid === id && d.cullSame)) continue;
+    const nbDef = blocks[nid];
+    if (OPAQUE[nid] || (d.cullSame && (nid === id || (d.ctm >= 0 && nbDef && nbDef.ctm >= 0)))) continue;
     let layer = f === front ? d.front : faces[f];
     if (d.ctm >= 0) {
       const nb = CTM_NB[f];
-      const mask = (pb[idx + NOFF[nb[0]]] === id ? 1 : 0) | (pb[idx + NOFF[nb[1]]] === id ? 2 : 0) | (pb[idx + NOFF[nb[2]]] === id ? 4 : 0) | (pb[idx + NOFF[nb[3]]] === id ? 8 : 0);
+      const conn = (k) => { const b = pb[idx + NOFF[nb[k]]]; return b === id || (blocks[b] && blocks[b].ctm === d.ctm); };
+      const mask = (conn(0) ? 1 : 0) | (conn(1) ? 2 : 0) | (conn(2) ? 4 : 0) | (conn(3) ? 8 : 0);
       layer = d.ctm + mask;
     }
     let ft = tint, overlay = false;

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { B, blocks, TEX } from '../src/blocks.js';
 import { getTex, buildArrayData } from '../src/textures.js';
+import { meshChunk, PW, PH, PSIZE } from '../src/mesher.js';
 import { CREATIVE, itemName } from '../src/items.js';
 import { getItemKnowledge } from '../src/item_info.js';
 import { rle16, unrle16 } from '../src/save.js';
@@ -53,6 +54,23 @@ test('rle16 and unrle16 round-trip 16-bit block IDs above 255', () => {
   src.fill(B.CRAFTER, 300, 512);
   const dec = unrle16(rle16(src), src.length);
   assert.deepEqual(dec, src);
+});
+
+test('Connected glass culls coplanar faces between clear glass and stained glass without Z-fighting', () => {
+  const stainedTex = getTex(TEX[blocks[B.BLACK_STAINED_GLASS].faces[0]]);
+  assert.ok(stainedTex.alpha(8, 8) > 0, 'Stained glass interior should keep translucent tint alpha');
+
+  const pb = new Uint16Array(PSIZE), pm = new Uint8Array(PSIZE), pl = new Uint8Array(PSIZE);
+  pl.fill(0xf0);
+  const idxA = ((1 + 4) * PW + (1 + 4)) * PH + 1 + 20;
+  const idxB = ((1 + 5) * PW + (1 + 4)) * PH + 1 + 20;
+  pb[idxA] = B.GLASS;
+  pb[idxB] = B.BLACK_STAINED_GLASS;
+  const dummyClimate = { grass: () => 0xffffff, foliage: () => 0xffffff, water: () => 0xffffff };
+  const mesh = meshChunk(pb, pm, pl, 0, 0, dummyClimate);
+  // 5 exposed faces on B.GLASS (OPQ) + 5 exposed faces on B.BLACK_STAINED_GLASS (TRN) — shared inner face culled!
+  assert.equal(mesh.opaque.byteLength / 64, 5);
+  assert.equal(mesh.trans.byteLength / 64, 5);
 });
 
 test('Creative inventory and REI knowledge include 900+ blocks', () => {

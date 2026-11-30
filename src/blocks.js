@@ -64,10 +64,11 @@ let _stainedGlassCtmBase = -1;
 export function def(id, key, name, o = {}) {
   const isStainedGlass = key.endsWith('_stained_glass') || key === 'tinted_glass';
   const isGlassPane = key.endsWith('_glass_pane') || key === 'glass_pane';
-  if ((isStainedGlass || key === 'glass') && _glassCtmBase >= 0) {
-    const ctmBase = isStainedGlass && _stainedGlassCtmBase >= 0 ? _stainedGlassCtmBase : _glassCtmBase;
-    if (o.ctm === undefined) o = { ...o, ctm: ctmBase, cullSame: 1 };
-    if (isStainedGlass && o.tint === undefined) {
+  if (key === 'glass' && _glassCtmBase >= 0) {
+    if (o.ctm === undefined) o = { ...o, ctm: _glassCtmBase, cullSame: 1 };
+  } else if (isStainedGlass && _stainedGlassCtmBase >= 0) {
+    if (o.ctm === undefined) o = { ...o, ctm: _stainedGlassCtmBase, cullSame: 1 };
+    if (o.tint === undefined) {
       const colKey = key === 'tinted_glass' ? 'tinted' : key.slice(0, -'_stained_glass'.length);
       if (STAINED_GLASS_COLORS[colKey] !== undefined) o = { ...o, tint: 4, color: STAINED_GLASS_COLORS[colKey] };
     }
@@ -166,9 +167,9 @@ def(16, 'leaves', 'Oak Leaves', { tex: 'leaves_oak', cutout: 1, opac: 1, h: 0.2,
 const glassCtm = texId('glass_ctm_0');
 _glassCtmBase = glassCtm;
 for (let i = 1; i < 16; i++) texId('glass_ctm_' + i);
-const stainedGlassCtm = texId('stained_glass_ctm_0');
+const stainedGlassCtm = texId('glass_stained_ctm_0');
 _stainedGlassCtmBase = stainedGlassCtm;
-for (let i = 1; i < 16; i++) texId('stained_glass_ctm_' + i);
+for (let i = 1; i < 16; i++) texId('glass_stained_ctm_' + i);
 def(17, 'glass', 'Glass', { cutout: 1, h: 0.3, snd: 'glass', cullSame: 1, ctm: glassCtm });
 def(18, 'lapis_ore', 'Lapis Lazuli Ore', { h: 3, t: PICK, lv: 1, need: 1 });
 def(19, 'sandstone', 'Sandstone', { tex: { top: 'sandstone_top', bottom: 'sandstone_bottom', side: 'sandstone_side' }, h: 0.8, t: PICK, need: 1 });

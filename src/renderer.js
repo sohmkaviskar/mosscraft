@@ -907,7 +907,9 @@ export class Renderer {
     } else {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.disable(gl.CULL_FACE);
+      if (this.env && this.env.underwater) gl.disable(gl.CULL_FACE);
+      else gl.enable(gl.CULL_FACE);
+      gl.depthMask(false);
       gl.uniform1f(p.u.u_alphaTest, 0.02);
       for (let i = this.visible.length - 1; i >= 0; i--) {
         const c = this.visible[i], m = c.mesh && c.mesh.trans;
@@ -916,6 +918,7 @@ export class Renderer {
         gl.bindVertexArray(m.vao);
         gl.drawElements(gl.TRIANGLES, m.quads * 6, gl.UNSIGNED_INT, 0);
       }
+      gl.depthMask(true);
       gl.disable(gl.BLEND);
       gl.enable(gl.CULL_FACE);
     }
