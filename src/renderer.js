@@ -169,55 +169,67 @@ void main() {
       }
     }
 
-    vec3 sunBase = vec3(u_rtChunk.y, max(0.24, u_rtChunk.z), 0.34);
-    vec3 sunD = normalize(u_rtChunk.z > 0.05 ? sunBase : vec3(-u_rtChunk.y, 0.45, 0.34));
+    vec3 sunBase = normalize(u_rtChunk.yzw + vec3(0.0, 0.001, 0.0));
+    vec3 sunD = normalize(u_rtChunk.z > 0.05 ? vec3(sunBase.x, max(0.14, sunBase.y), sunBase.z) : vec3(-sunBase.x, 0.45, max(0.25, sunBase.z)));
     vec3 V = normalize(-v_pos);
-    float sunVis = clamp(u_rtChunk.z * 2.6, 0.0, 1.0) * u_sun;
+    float sunH = clamp(u_rtChunk.z, 0.0, 1.0);
+    float sunVis = clamp(u_rtChunk.z * 2.8, 0.0, 1.0) * u_sun;
     float sunLow = clamp(1.0 - abs(u_rtChunk.z) * 2.2, 0.0, 1.0) * u_sun;
+
+    // NVIDIA SkyLightRenderer.directAtmosphereTransmittance air-mass Rayleigh + Mie curve
+    float zDeg = acos(clamp(sunH, 0.0, 1.0)) * 57.29578;
+    float airMass = sunH > 0.01 ? 1.0 / (sunH + 0.15 * pow(max(1.0, 93.885 - zDeg), -1.253)) : 12.0;
+    vec3 sunTrans = exp(-(vec3(0.145, 0.340, 0.580) + 0.080) * airMass);
 
     float sh = sampleShadow(v_pos, geoN, sunD);
     float NdotL = max(0.0, dot(N, sunD));
-    float directFactor = sh * NdotL * clamp(l.x * 1.25, 0.08, 1.0) * (u_rtChunk.z > 0.05 ? sunVis : 0.14);
+    float directFactor = sh * NdotL * clamp(l.x * 1.25, 0.08, 1.0) * (u_rtChunk.z > 0.05 ? sunVis : 0.12);
 
-    vec3 sunTint = mix(vec3(1.18, 1.04, 0.88), vec3(1.48, 0.74, 0.34), sunLow * 0.75);
-    vec3 skyTint = mix(vec3(0.04, 0.07, 0.16), vec3(0.26, 0.38, 0.62), clamp(u_sun, 0.0, 1.0));
-    vec3 blockCol = vec3(2.55, 0.92, 0.28) * (pow(l.y, 1.5) * 1.85);
+    vec3 sunTint = mix(sunTrans * 1.85, vec3(1.52, 0.72, 0.30), sunLow * 0.65);
+    vec3 skyTint = mix(vec3(0.03, 0.05, 0.13), vec3(0.24, 0.36, 0.62), clamp(u_sun, 0.0, 1.0));
+    // NVIDIA BlockLightDefaults.TORCH_COLOR (1.0, 0.35, 0.1) + WARM (1.0, 0.57, 0.30)
+    vec3 blockCol = vec3(2.65, 0.94, 0.28) * (pow(l.y, 1.45) * 2.15);
 
-    vec3 directLum = sunTint * (directFactor * 2.05);
-    vec3 ambLum = skyTint * (0.24 + 0.68 * l.x * l.x);
+    vec3 directLum = sunTint * (directFactor * 2.35);
+    vec3 ambLum = skyTint * (0.20 + 0.72 * l.x * l.x);
     vec3 totalLit = v_ao * (directLum + ambLum + blockCol);
 
-    vec3 surfTex = isWater ? mix(t.rgb, vec3(0.05, 0.23, 0.32), 0.58) : t.rgb;
+    // NVIDIA DEFAULT_WATER_TRANSMITTANCE = vec3(0.60, 0.90, 0.89), IOR = 1.33, Glass IOR = 1.52
+    bool isGlass = !isWater && t.a < 0.96 && rough < 0.08;
+    vec3 surfTex = isWater ? mix(t.rgb, vec3(0.18, 0.44, 0.46), 0.52) * vec3(0.60, 0.90, 0.89) : t.rgb;
     albedo = surfTex * totalLit;
 
-    // Foliage subsurface transmission
+    // Foliage thin-SSS (NVIDIA LabPBR DIFFUSION_SSS, DEFAULT_CUTOUT_SSS_ALBEDO = 0.5)
     if (v_ao.g > v_ao.r * 1.08 && t.a > 0.99) {
       float backLit = pow(max(0.0, dot(V, -sunD)), 2.5) * sunVis * l.x * sh;
-      albedo += t.rgb * vec3(0.45, 0.85, 0.18) * backLit * 0.55;
+      albedo += t.rgb * vec3(0.45, 0.88, 0.20) * backLit * 0.62;
     }
 
     // Specular + Fresnel + Emissives
     float smoothK = clamp(1.0 - rough, 0.0, 1.0);
     vec3 H = normalize(sunD + V);
-    float specPow = mix(16.0, 160.0, smoothK * smoothK);
+    float specPow = mix(16.0, 192.0, smoothK * smoothK);
     float spec = pow(max(0.0, dot(N, H)), specPow) * smoothK * directFactor;
-    vec3 F0 = mix(vec3(0.04), t.rgb, metal);
-    float fres = pow(1.0 - max(0.0, dot(N, V)), 4.0);
-    vec3 envRefl = mix(u_fogColor * 0.9, vec3(0.55, 0.78, 1.0) * (0.18 + 0.82 * u_sun), clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
-    albedo += (F0 + (1.0 - F0) * fres) * envRefl * (isWater ? 0.65 : smoothK * 0.38 * l.x)
-            + mix(sunTint, t.rgb, metal) * spec * (isWater ? 1.8 : 0.6 + metal * 0.8);
-    albedo += t.rgb * emit * (1.45 + u_rtChunk.x * 0.25);
+    vec3 F0 = mix(isWater ? vec3(0.0204) : (isGlass ? vec3(0.0426) : vec3(0.04)), t.rgb, metal);
+    float fres = pow(1.0 - max(0.0, dot(N, V)), 4.5);
+    vec3 envRefl = mix(u_fogColor * 0.9, vec3(0.55, 0.78, 1.0) * (0.14 + 0.86 * u_sun), clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
+    albedo += (F0 + (1.0 - F0) * fres) * envRefl * (isWater ? 0.68 : isGlass ? 0.55 : smoothK * 0.38 * l.x)
+            + mix(sunTint, t.rgb, metal) * spec * (isWater ? 2.1 : 0.65 + metal * 0.85);
+    albedo += t.rgb * emit * (1.75 + u_rtChunk.x * 0.30);
 
     if (isWater) {
-      outAlpha = clamp(mix(0.46, 0.88, fres), 0.38, 0.92) * u_alpha;
+      outAlpha = clamp(mix(0.30, 0.88, fres), 0.26, 0.90) * u_alpha;
+    } else if (isGlass) {
+      outAlpha = clamp(max(t.a, fres * 0.55), 0.15, 0.98) * u_alpha;
     }
 
-    // Warm Mie sun scattering into distant horizon fog
-    float mie = pow(max(0.0, dot(-V, sunD)), 4.0) * sunVis;
-    fogTarget = mix(u_fogColor, vec3(1.22, 0.76, 0.44), clamp(mie * (0.45 + sunLow * 0.45), 0.0, 0.72));
+    // Warm Mie sun scattering into distant horizon fog (anisotropy = 0.90)
+    float cosFog = dot(-V, sunD);
+    float mieFog = pow(max(0.0, cosFog), 4.5) * sunVis;
+    fogTarget = mix(u_fogColor, vec3(1.25, 0.74, 0.42), clamp(mieFog * (0.48 + sunLow * 0.45), 0.0, 0.78));
 
     vec3 viewN = normalize(mat3(u_view) * N);
-    gbufOut = vec4(viewN, isWater ? -0.96 : smoothK);
+    gbufOut = vec4(viewN, isWater ? -0.96 : (isGlass ? 0.92 : smoothK));
   } else {
     vec3 lit = v_ao * lightColor(l.x, l.y);
     albedo = t.rgb * lit;
@@ -288,6 +300,7 @@ uniform vec3 u_zenith;
 uniform vec3 u_horizon;
 uniform vec3 u_sunDir;
 uniform vec4 u_sunset;
+uniform float u_rtSky;
 in vec2 v_ndc;
 out vec4 o;
 void main() {
@@ -295,10 +308,28 @@ void main() {
   vec3 dir = normalize(p.xyz / p.w);
   float h = dir.y;
   vec3 col = mix(u_horizon, u_zenith, smoothstep(0.122, 0.55, h));
-  vec2 a = normalize(dir.xz + vec2(1e-5)), b = normalize(u_sunDir.xz + vec2(1e-5));
-  float sd = max(dot(a, b), 0.0);
-  float glow = u_sunset.a * sd * sd * sd * (1.0 - smoothstep(0.0, 0.5, abs(h)));
-  col = mix(col, u_sunset.rgb, glow);
+  if (u_rtSky > 0.5) {
+    // Physical Rayleigh + Mie atmosphere inspired by NVIDIA rtx-remix-minecraft sky_atmosphere.comp
+    vec3 sunD = normalize(u_sunDir + vec3(0.0, 0.0001, 0.0));
+    float dayElev = clamp(sunD.y * 2.2, 0.0, 1.0);
+    float cosT = dot(dir, sunD);
+    float g = 0.88;
+    float g2 = g * g;
+    float phaseM = 0.119366 * ((1.0 - g2) * (1.0 + cosT * cosT)) / ((2.0 + g2) * pow(max(0.05, 1.0 + g2 - 2.0 * g * cosT), 1.5));
+    float rayleighZenith = smoothstep(0.02, 0.65, max(0.0, h));
+    vec3 daySky = mix(vec3(0.62, 0.80, 0.98), vec3(0.14, 0.38, 0.86), rayleighZenith);
+    vec3 nightSky = mix(vec3(0.04, 0.07, 0.16), vec3(0.015, 0.025, 0.07), rayleighZenith);
+    col = mix(nightSky, daySky, dayElev);
+    float lowSun = clamp(1.0 - abs(sunD.y) * 2.4, 0.0, 1.0) * smoothstep(-0.15, 0.25, sunD.y);
+    vec3 horizonGlow = mix(vec3(0.75, 0.86, 0.96) * dayElev, vec3(1.38, 0.62, 0.26), lowSun * 0.85);
+    col = mix(horizonGlow, col, smoothstep(0.0, 0.32, max(0.0, h)));
+    col += vec3(1.35, 0.92, 0.52) * clamp(phaseM * 0.22, 0.0, 2.2) * smoothstep(-0.12, 0.25, sunD.y);
+  } else {
+    vec2 a = normalize(dir.xz + vec2(1e-5)), b = normalize(u_sunDir.xz + vec2(1e-5));
+    float sd = max(dot(a, b), 0.0);
+    float glow = u_sunset.a * sd * sd * sd * (1.0 - smoothstep(0.0, 0.5, abs(h)));
+    col = mix(col, u_sunset.rgb, glow);
+  }
   o = vec4(col, 1.0);
 }`;
 const PART_VS = `#version 300 es
@@ -931,7 +962,13 @@ export class Renderer {
       this.sunset[3] = f4;
     }
     const sinA = Math.sin(ang * Math.PI * 2);
-    this.sunDir[0] = -sinA; this.sunDir[1] = cosA; this.sunDir[2] = 0;
+    if (this.pipeline.rtActive) {
+      // NVIDIA SkyLightState.SUN_PATH_ROTATION_DEG = 30.0
+      const cr = 0.8660254, sr = 0.5;
+      this.sunDir[0] = -sinA; this.sunDir[1] = cosA * cr; this.sunDir[2] = cosA * sr;
+    } else {
+      this.sunDir[0] = -sinA; this.sunDir[1] = cosA; this.sunDir[2] = 0;
+    }
     this.starB = this._hideCelestial ? 0 : (() => { const f = clamp(1 - (cosA * 2 + 0.25), 0, 1); return f * f * 0.5; })();
     this.celAngle = ang;
 
@@ -1008,6 +1045,7 @@ export class Renderer {
     gl.uniform3fv(s.u.u_horizon, this.fogColor);
     gl.uniform3fv(s.u.u_sunDir, this.sunDir);
     gl.uniform4fv(s.u.u_sunset, this.sunset);
+    if (s.u.u_rtSky) gl.uniform1f(s.u.u_rtSky, this.pipeline.rtActive ? 1.0 : 0.0);
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     // celestial bodies (hidden during precipitation in non-dry biomes per Sky.md)
@@ -1020,6 +1058,7 @@ export class Renderer {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
       const m = m4.identity(this.tmp);
+      if (this.pipeline.rtActive) m4.rotX(m, m, -Math.PI / 6);
       m4.rotZ(m, m, this.celAngle * Math.PI * 2);
       if (this.starB > 0.01) {
         gl.bindTexture(gl.TEXTURE_2D, this.whiteTex);
@@ -1117,8 +1156,8 @@ export class Renderer {
     const gl = this.gl;
     const day = this.sunDir[1] > 0.05;
     let lx = day ? this.sunDir[0] : -this.sunDir[0];
-    let ly = day ? Math.max(0.24, this.sunDir[1]) : 0.45;
-    let lz = 0.34;
+    let ly = day ? Math.max(0.16, this.sunDir[1]) : 0.45;
+    let lz = day ? this.sunDir[2] : Math.max(0.25, this.sunDir[2]);
     const ll = Math.hypot(lx, ly, lz) || 1;
     lx /= ll; ly /= ll; lz /= ll;
 

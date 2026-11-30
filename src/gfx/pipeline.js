@@ -275,13 +275,16 @@ export class ShaderPipeline {
     const gl = this.gl, L = this.targets.bloom, s = this.targets.scene, look = this.look;
     gl.activeTexture(gl.TEXTURE0);
     const run = (prog, src, srcW, srcH, dst) => {
+      const sunVal = this.r.sun ?? 1.0;
+      const rtBloomThr = sunVal < 0.45 ? 0.56 : 1.02; // NVIDIA rtx.conf day (high thr) vs night.conf (low thr)
+      const thr = this.rtActive ? rtBloomThr : look.bloomThreshold;
       gl.useProgram(prog.p);
       gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fbo);
       gl.viewport(0, 0, dst.width, dst.height);
       gl.bindTexture(gl.TEXTURE_2D, src);
       gl.uniform1i(prog.u.u_src, 0);
       gl.uniform2f(prog.u.u_px, 1 / srcW, 1 / srcH);
-      gl.uniform1f(prog.u.u_threshold, look.bloomThreshold);
+      gl.uniform1f(prog.u.u_threshold, thr);
       gl.uniform1f(prog.u.u_skyThreshold, SKY_BLOOM_THRESHOLD);
       if (prog.u.u_depth) gl.uniform1i(prog.u.u_depth, 1); // bright pass: scene depth on unit 1
       this._tri();
@@ -373,7 +376,8 @@ export class ShaderPipeline {
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, this.targets.bloom[0].tex);
       gl.uniform1i(p.u.u_bloom, 1);
-      gl.uniform1f(p.u.u_bloomStrength, this.effective === 'off' ? 0.36 : look.bloomStrength);
+      const rtBurn = (r.sun ?? 1.0) < 0.45 ? 0.48 : 0.22; // NVIDIA night.conf vs rtx.conf burnIntensity
+      gl.uniform1f(p.u.u_bloomStrength, this.rtActive ? rtBurn : (this.effective === 'off' ? 0.36 : look.bloomStrength));
     }
     if (this.dof.enabled && p.u.u_depth) {
       gl.activeTexture(gl.TEXTURE2);

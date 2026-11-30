@@ -60,9 +60,11 @@ vec4 traceSSR(vec2 uv, vec3 vPos, vec3 vNorm, float gMask, float noise) {
   vec3 V = normalize(vPos);
   vec3 R = reflect(V, vNorm);
   float ndotv = clamp(dot(-V, vNorm), 0.0, 1.0);
+  // Water uses NVIDIA IOR=1.33 Schlick Fresnel boosted slightly at moderate viewing angles for crisp lakes
+  float schlickW = 0.0204 + 0.9796 * pow(1.0 - ndotv, 4.2);
   float fresnel = isWater
-    ? (0.14 + 0.86 * pow(1.0 - ndotv, 3.2))
-    : (0.04 + 0.72 * pow(1.0 - ndotv, 3.0)) * smoothstep(0.40, 0.95, smoothness);
+    ? clamp(max(0.18, schlickW * 1.15), 0.0, 0.96)
+    : (0.04 + 0.76 * pow(1.0 - ndotv, 3.0)) * smoothstep(0.40, 0.95, smoothness);
   if (fresnel < 0.03 || R.z > 0.45) return vec4(0.0);
 
   float stepLen = max(isWater ? 0.14 : 0.18, (-vPos.z) * 0.042);
