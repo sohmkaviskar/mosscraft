@@ -6,6 +6,8 @@ import { validateShaderPack, ShaderUniformContract } from '../src/gfx/shaderpack
 import { KEYBIND_DEFAULTS, KEYBIND_ORDER } from '../src/keybinds.js';
 import { RT_TIERS, UPSCALER_MODES, rtBudget, upscalerBudget } from '../src/gfx/tiers.js';
 import { sanitizeOptions } from '../src/options.js';
+import { buildPbrArrayData } from '../src/textures.js';
+import { TEX } from '../src/blocks.js';
 
 test('parsePackMcmeta validates pack_format and description', () => {
   const ok = parsePackMcmeta(JSON.stringify({ pack: { pack_format: 34, description: 'MossCraft HD' } }));
@@ -94,4 +96,22 @@ test('RT_TIERS (Off..Extreme) and CAS Upscaler budgets scale monotonically and s
   const fallback = sanitizeOptions({ rtTier: 'invalid', upscaler: 'dlss' });
   assert.equal(fallback.rtTier, 'off');
   assert.equal(fallback.upscaler, 'off');
+});
+
+test('buildPbrArrayData generates NVIDIA-style MER+Height RGBA data for all block layers', () => {
+  const pbr = buildPbrArrayData();
+  assert.equal(pbr.length, TEX.length * 16 * 16 * 4);
+  const lavaIdx = TEX.indexOf('lava_0');
+  const ironIdx = TEX.indexOf('iron_block');
+  if (lavaIdx >= 0) {
+    const off = lavaIdx * 16 * 16 * 4;
+    let maxEmit = 0;
+    for (let i = 0; i < 1024; i += 4) maxEmit = Math.max(maxEmit, pbr[off + i + 1]);
+    assert.ok(maxEmit >= 120);
+  }
+  if (ironIdx >= 0) {
+    const off = ironIdx * 16 * 16 * 4;
+    assert.ok(pbr[off] >= 180); // metalness
+    assert.ok(pbr[off + 2] <= 100); // smoother roughness
+  }
 });

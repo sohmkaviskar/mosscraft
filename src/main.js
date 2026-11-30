@@ -951,6 +951,16 @@ class Game {
         if (this.photoMode) this.photoMode.toggle();
         break;
       }
+      case 'rtx': {
+        const tiers = ['off', 'lite', 'low', 'medium', 'high', 'ultra', 'extreme'];
+        const arg = (a[1] || '').toLowerCase();
+        const next = arg === 'on' ? 'high' : (tiers.includes(arg) ? arg : (this.settings.rtTier === 'off' ? 'high' : 'off'));
+        this.settings.rtTier = next;
+        this.applySettings();
+        this.saveSettings();
+        this.chat(`RTX / Screen-Space RT: ${next.toUpperCase()}`, '#55ff55');
+        break;
+      }
       case 'gamerule': {
         const rules = (this.meta.gamerules = this.meta.gamerules || { keepInventory: false, doDaylightCycle: true, doWeatherCycle: true });
         const r = a[1];

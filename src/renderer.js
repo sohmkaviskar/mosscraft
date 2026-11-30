@@ -1,7 +1,7 @@
 // WebGL2 renderer: terrain, sky, clouds, entities, particles, overlays and the first-person hand.
 import { m4, Frustum, clamp, lerp } from './math.js';
 import { TEX, texId, ANIM_FRAMES, B, blocks, BLOCK_CAP, SHAPE, SH, WH, getBoxes } from './blocks.js';
-import { buildArrayData, getTex, sunImage, moonImage } from './textures.js';
+import { buildArrayData, buildPbrArrayData, getTex, sunImage, moonImage } from './textures.js';
 import { meshSingle, FACE_SHADE } from './mesher.js';
 import { items, I } from './items.js';
 import { mulberry32, Perlin } from './noise.js';
@@ -43,6 +43,7 @@ const CHUNK_FS = `#version 300 es
 precision highp float;
 precision highp sampler2DArray;
 uniform sampler2DArray u_tex;
+uniform sampler2DArray u_pbrTex;
 uniform float u_sun;
 uniform float u_gamma;
 uniform float u_heldLight;
@@ -87,29 +88,51 @@ void main() {
   vec3 lit = v_ao * lightColor(l.x, l.y);
   vec3 baseRgb = t.rgb;
   if (u_rtChunk.x > 0.5) {
+    vec4 mer = texture(u_pbrTex, v_uvl); // R=metal, G=emissive, B=roughness, A=height
     vec3 N = normalize(cross(dFdx(v_pos), dFdy(v_pos)) + vec3(0.0, 1e-5, 0.0));
     vec3 V = normalize(-v_pos);
     if (dot(N, V) < 0.0) N = -N;
+    // Screen-space bump perturbation from procedural PBR height channel
+    float dhx = dFdx(mer.a);
+    float dhy = dFdy(mer.a);
+    vec3 dp1 = dFdx(v_pos), dp2 = dFdy(v_pos);
+    float det = max(1e-6, length(dp1) * length(dp2));
+    vec3 bump = (dp1 * dhx + dp2 * dhy) * (1.8 / sqrt(det));
+    N = normalize(N - bump * (1.0 - step(0.5, v_anim)));
+
     vec3 sunD = normalize(u_rtChunk.yzw);
     float ndl = max(0.0, dot(N, sunD));
     float skyLit = smoothstep(0.25, 0.95, l.x);
     float rtStrength = clamp(0.60 + u_rtChunk.x * 0.065, 0.0, 1.0);
-    // Crisp sunlit gold vs deep cool sky shadows (RTX / Vibrant Visuals contrast)
+    float metal = mer.r;
+    float emitPbr = mer.g;
+    float rough = clamp(mer.b, 0.04, 1.0);
+    float shininess = mix(96.0, 8.0, rough);
+
     vec3 shadowCol = vec3(0.38, 0.48, 0.78);
     vec3 sunCol = vec3(1.48, 1.24, 0.92);
     vec3 sunTint = mix(shadowCol, sunCol, pow(ndl, 0.85) * skyLit * (0.2 + 0.8 * u_sun));
-    // Subsurface glow on backlit foliage & grass
     if (v_nomip > 0.5 && v_anim < 0.5 && skyLit > 0.4) {
       float backLit = pow(max(0.0, dot(-V, sunD)), 2.0);
       sunTint += vec3(0.32, 0.46, 0.14) * backLit * u_sun;
     }
     lit *= mix(vec3(1.0), sunTint, rtStrength);
-    // Rich warm HDR block-light radiance (torches, lava, lamps)
+
+    // PBR Specular & Metallic reflections (for sunlight outdoors AND torch/camera fill in caves)
+    vec3 Hsun = normalize(sunD + V);
+    float specSun = pow(max(0.0, dot(N, Hsun)), shininess) * (1.0 - rough * 0.75) * skyLit * (0.3 + 1.2 * u_sun);
+    float specFill = pow(max(0.0, dot(N, V)), shininess * 0.65) * (1.0 - rough * 0.85) * (0.25 + l.y * 1.1);
+    vec3 specTint = mix(vec3(1.0), baseRgb * 1.35, metal);
+    lit += specTint * (vec3(1.3, 1.15, 0.9) * specSun + vec3(1.15, 0.78, 0.45) * specFill) * rtStrength;
+
+    // Warm HDR block-light & PBR per-pixel emissive ore/lamp glow
     if (l.y > 0.15) {
-      float bPow = pow(l.y, 1.5);
+      float bPow = pow(l.y, 1.45);
       lit += vec3(1.25, 0.52, 0.14) * bPow * 0.85;
     }
-    if (v_anim > 1.5 || l.y > 0.82) {
+    if (emitPbr > 0.05) {
+      lit += baseRgb * (emitPbr * 2.4);
+    } else if (v_anim > 1.5 || l.y > 0.82) {
       float em = v_anim > 1.5 ? 2.4 : smoothstep(0.82, 0.98, l.y) * 1.65;
       lit += vec3(1.6, 0.72, 0.24) * em;
     }
@@ -125,8 +148,8 @@ void main() {
       baseRgb = mix(baseRgb, skyRefl, clamp((0.18 + fres * 0.72) * skyLit, 0.0, 0.86));
       lit += vec3(1.8, 1.55, 1.1) * spec;
     } else if (t.a < 0.96 && t.a > 0.05) {
-      float fresG = pow(clamp(1.0 - max(0.0, dot(N, V)), 0.0, 1.0), 2.5);
-      lit += mix(u_fogColor, vec3(1.0, 0.92, 0.82), 0.35) * (0.12 + fresG * 0.65);
+      float fresG = pow(clamp(1.0 - max(0.0, dot(N, V)), 0.0, 1.0), 2.4);
+      lit += mix(u_fogColor, vec3(1.0, 0.92, 0.82), 0.35) * (0.14 + fresG * 0.70);
     }
   }
   vec3 c = mix(baseRgb * lit, u_overlay.rgb, u_overlay.a);
@@ -366,6 +389,16 @@ export class Renderer {
     gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, 4);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    const pbrData = buildPbrArrayData();
+    this.pbrTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.pbrTex);
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 16, 16, TEX.length, 0, gl.RGBA, gl.UNSIGNED_BYTE, pbrData);
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, 4);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.REPEAT);
@@ -637,6 +670,12 @@ export class Renderer {
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.blockTex);
     gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 16, 16, TEX.length, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
     gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    if (this.pbrTex) {
+      const pbrData = buildPbrArrayData();
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.pbrTex);
+      gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 16, 16, TEX.length, 0, gl.RGBA, gl.UNSIGNED_BYTE, pbrData);
+      gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    }
     this.flatMeshes.clear();
     this._buildItemAtlas();
   }
@@ -902,7 +941,14 @@ export class Renderer {
   _chunkUniforms() {
     const gl = this.gl, p = this.chunkProg;
     gl.useProgram(p.p);
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.blockTex);
+    if (p.u.u_pbrTex && this.pbrTex) {
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.pbrTex);
+      gl.uniform1i(p.u.u_pbrTex, 3);
+      gl.activeTexture(gl.TEXTURE0);
+    }
     gl.uniformMatrix4fv(p.u.u_vp, false, this.vp);
     gl.uniform3fv(p.u.u_frames, this.frames);
     gl.uniform1f(p.u.u_sun, this.sun);

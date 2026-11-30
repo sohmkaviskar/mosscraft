@@ -1384,6 +1384,62 @@ export function buildArrayData() {
   return out;
 }
 
+// NVIDIA-style PBR MER + Height Array: R=Metalness, G=Emissive, B=Roughness, A=Height
+export function buildPbrArrayData() {
+  const stride = S * S * 4;
+  const out = new Uint8Array(TEX.length * stride);
+  for (let layer = 0; layer < TEX.length; layer++) {
+    const name = (TEX[layer] || '').toLowerCase();
+    const src = getTex(TEX[layer]).d;
+    const off = layer * stride;
+
+    const isGlass = name.includes('glass') || name.includes('ice') || name.includes('water');
+    const isMetal = name.includes('iron') || name.includes('gold') || name.includes('copper') || name.includes('chain') ||
+      name.includes('anvil') || name.includes('rail') || name.includes('hopper') || name.includes('cauldron') ||
+      name.includes('lantern') || name.includes('bell') || name.includes('polished') || name.includes('quartz');
+    const isGem = name.includes('diamond') || name.includes('emerald') || name.includes('amethyst') || name.includes('lapis') || name.includes('obsidian');
+    const isFullGlow = name.includes('lava') || name.includes('fire') || name.includes('glowstone') || name.includes('sea_lantern') ||
+      name.includes('lantern') || name.includes('torch') || name.includes('redstone_lamp_on') || name.includes('campfire') ||
+      name.includes('beacon') || name.includes('shroomlight') || name.includes('froglight') || name.includes('magma') || name.includes('furnace_front_on');
+    const isOre = name.includes('_ore') || name.includes('redstone') || name.includes('ruby');
+    const isSmooth = isGlass || isGem || name.includes('glazed') || name.includes('brick') || name.includes('tile') || name.includes('plank');
+
+    const baseMetal = isMetal ? 215 : isGem ? 140 : 0;
+    const baseRough = isGlass ? 18 : isGem ? 38 : isMetal ? 75 : isSmooth ? 120 : 210;
+
+    for (let i = 0; i < stride; i += 4) {
+      const r = src[i], g = src[i + 1], b = src[i + 2], a = src[i + 3];
+      const maxC = Math.max(r, g, b), minC = Math.min(r, g, b);
+      const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+      const lum = (r * 0.299 + g * 0.587 + b * 0.114) | 0;
+
+      let metal = baseMetal;
+      let emit = 0;
+      let rough = baseRough;
+      const height = Math.min(255, Math.max(16, (lum * 0.9 + 25) | 0));
+
+      if (isFullGlow && a > 10) {
+        emit = lum > 130 ? 240 : 120;
+      } else if (isOre && sat > 0.28 && lum > 70) {
+        // Highlight glowing/metallic ore crystals inside stone matrix cleanly
+        metal = Math.max(metal, 185);
+        rough = 42;
+        if (name.includes('redstone') || name.includes('diamond') || name.includes('emerald') || name.includes('ruby') || name.includes('amethyst')) {
+          emit = Math.min(220, (sat * 240) | 0);
+        }
+      }
+      if (name.includes('water') || isGlass) rough = 12;
+      else if (lum < 75 && !isGlass) rough = Math.min(255, rough + 35);
+
+      out[off + i] = metal;
+      out[off + i + 1] = emit;
+      out[off + i + 2] = rough;
+      out[off + i + 3] = height;
+    }
+  }
+  return out;
+}
+
 // Built-in example mod textures (mod_ruby_*)
 T('mod_ruby_ruby', (im) => {
   im.each(() => 0x00000000);
