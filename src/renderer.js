@@ -192,21 +192,21 @@ void main() {
     float skyOcc = smoothstep(0.06, 0.48, l.x);
     float directFactor = sh * NdotL * skyOcc * (u_rtChunk.z > 0.05 ? sunVis : 0.09);
 
-    vec3 sunTint = mix(sunTrans * 2.1, vec3(1.65, 0.72, 0.28), sunLow * 0.65);
-    vec3 skyTint = mix(vec3(0.008, 0.016, 0.048), vec3(0.10, 0.20, 0.48), clamp(u_sun, 0.0, 1.0));
+    vec3 sunTint = mix(sunTrans * 1.15, vec3(1.25, 0.68, 0.32), sunLow * 0.65);
+    vec3 skyTint = mix(vec3(0.008, 0.016, 0.048), vec3(0.09, 0.18, 0.44), clamp(u_sun, 0.0, 1.0));
     float hemi = 0.62 + 0.38 * N.y;
 
     // NVIDIA BlockLightDefaults.TORCH_COLOR (1.0, 0.35, 0.1) + WARM (1.0, 0.57, 0.30) + held-torch directional NdotL
-    vec3 blockCol = vec3(1.00, 0.42, 0.12) * (pow(l.y, 1.65) * 3.8);
+    vec3 blockCol = vec3(1.00, 0.42, 0.12) * (pow(l.y, 1.65) * 3.2);
     if (u_heldLight > 0.0) {
       float hd = length(v_pos);
       float hAtt = max(0.0, u_heldLight - hd / 15.0);
       float hNdotL = 0.35 + 0.65 * max(0.0, dot(N, V));
-      blockCol += vec3(1.00, 0.48, 0.15) * (hAtt * hAtt * hNdotL * 2.4);
+      blockCol += vec3(1.00, 0.48, 0.15) * (hAtt * hAtt * hNdotL * 1.8);
     }
 
-    vec3 directLum = sunTint * (directFactor * 2.45);
-    vec3 ambLum = skyTint * (0.012 + 0.62 * (l.x * l.x) * hemi);
+    vec3 directLum = sunTint * (directFactor * 1.18);
+    vec3 ambLum = skyTint * (0.012 + 0.42 * (l.x * l.x) * hemi);
     vec3 totalLit = linAO * (directLum + ambLum + blockCol);
 
     // NVIDIA DEFAULT_WATER_TRANSMITTANCE = vec3(0.60, 0.90, 0.89), IOR = 1.33, Glass IOR = 1.52

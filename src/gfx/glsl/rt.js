@@ -170,15 +170,15 @@ vec3 computeSSGI(vec2 uv, vec3 vPos, vec3 vNorm, vec3 baseCol, float noise, bool
   float godRay = 0.0;
   if (u_rtSun.w > 0.05 && u_rtSun.z > 0.0) {
     vec2 sunVec = u_rtSun.xy - uv;
-    vec2 grStep = sunVec * (1.0 / 10.0);
-    for (int g = 1; g <= 8; g++) {
+    vec2 grStep = sunVec * (1.0 / 12.0);
+    for (int g = 1; g <= 10; g++) {
       vec2 guv = clamp(uv + grStep * (float(g) - 0.5 + noise * 0.5), 0.0, 1.0);
-      if (texture(u_depth, guv).r >= 0.9999) godRay += 0.125;
+      if (texture(u_depth, guv).r >= 0.9999) godRay += 0.10;
     }
-    godRay *= max(0.0, 1.0 - length(sunVec) * 0.82) * u_rtSun.w;
+    godRay *= max(0.0, 1.0 - length(sunVec) * 0.78) * u_rtSun.w;
   }
 
-  return baseCol * ao + baseCol * bounce * (u_rt.y * 1.45) + bounce * (u_rt.y * 0.08) + vec3(1.05, 0.72, 0.36) * (godRay * 0.34);
+  return baseCol * ao + baseCol * bounce * (u_rt.y * 1.45) + bounce * (u_rt.y * 0.08) + vec3(1.05, 0.78, 0.42) * (godRay * 0.55);
 }
 
 void main() {
