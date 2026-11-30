@@ -138,7 +138,7 @@ void main() {
   vec4 gbufOut = vec4(0.0, 0.0, 1.0, 1.0);
   vec3 fogTarget = u_fogColor;
 
-  if (u_rtChunk.x > 0.5 && u_lightOverride.x < 0.0) {
+  if (u_rtChunk.x > 0.5) {
     vec4 pbr = v_nomip > 0.5 ? textureLod(u_pbrTex, v_uvl, 0.0) : texture(u_pbrTex, v_uvl);
     float metal = pbr.r;
     float emit = pbr.g;
@@ -176,33 +176,48 @@ void main() {
     float sunVis = clamp(u_rtChunk.z * 2.8, 0.0, 1.0) * u_sun;
     float sunLow = clamp(1.0 - abs(u_rtChunk.z) * 2.2, 0.0, 1.0) * u_sun;
 
+    // Un-bake Minecraft FACE_SHADE from v_ao so real NdotL + shadow controls directional lighting
+    float baked = abs(geoN.x) * 0.6 + (geoN.y > 0.5 ? 1.0 : geoN.y < -0.5 ? 0.5 : 0.0) + abs(geoN.z) * 0.85;
+    vec3 linAO = pow(clamp(v_ao / max(0.45, baked), 0.0, 1.35), vec3(2.2));
+    vec3 linTex = pow(max(t.rgb, vec3(0.0)), vec3(2.2));
+
     // NVIDIA SkyLightRenderer.directAtmosphereTransmittance air-mass Rayleigh + Mie curve
     float zDeg = acos(clamp(sunH, 0.0, 1.0)) * 57.29578;
     float airMass = sunH > 0.01 ? 1.0 / (sunH + 0.15 * pow(max(1.0, 93.885 - zDeg), -1.253)) : 12.0;
     vec3 sunTrans = exp(-(vec3(0.145, 0.340, 0.580) + 0.080) * airMass);
 
-    float sh = sampleShadow(v_pos, geoN, sunD);
+    float sh = u_lightOverride.x < 0.0 ? sampleShadow(v_pos, geoN, sunD) : 1.0;
     float NdotL = max(0.0, dot(N, sunD));
-    float directFactor = sh * NdotL * clamp(l.x * 1.25, 0.08, 1.0) * (u_rtChunk.z > 0.05 ? sunVis : 0.12);
+    // Zero direct sun inside caves/closed interiors (l.x == 0)
+    float skyOcc = smoothstep(0.06, 0.48, l.x);
+    float directFactor = sh * NdotL * skyOcc * (u_rtChunk.z > 0.05 ? sunVis : 0.09);
 
-    vec3 sunTint = mix(sunTrans * 1.85, vec3(1.52, 0.72, 0.30), sunLow * 0.65);
-    vec3 skyTint = mix(vec3(0.03, 0.05, 0.13), vec3(0.24, 0.36, 0.62), clamp(u_sun, 0.0, 1.0));
-    // NVIDIA BlockLightDefaults.TORCH_COLOR (1.0, 0.35, 0.1) + WARM (1.0, 0.57, 0.30)
-    vec3 blockCol = vec3(2.65, 0.94, 0.28) * (pow(l.y, 1.45) * 2.15);
+    vec3 sunTint = mix(sunTrans * 2.1, vec3(1.65, 0.72, 0.28), sunLow * 0.65);
+    vec3 skyTint = mix(vec3(0.008, 0.016, 0.048), vec3(0.10, 0.20, 0.48), clamp(u_sun, 0.0, 1.0));
+    float hemi = 0.62 + 0.38 * N.y;
 
-    vec3 directLum = sunTint * (directFactor * 2.35);
-    vec3 ambLum = skyTint * (0.20 + 0.72 * l.x * l.x);
-    vec3 totalLit = v_ao * (directLum + ambLum + blockCol);
+    // NVIDIA BlockLightDefaults.TORCH_COLOR (1.0, 0.35, 0.1) + WARM (1.0, 0.57, 0.30) + held-torch directional NdotL
+    vec3 blockCol = vec3(1.00, 0.42, 0.12) * (pow(l.y, 1.65) * 3.8);
+    if (u_heldLight > 0.0) {
+      float hd = length(v_pos);
+      float hAtt = max(0.0, u_heldLight - hd / 15.0);
+      float hNdotL = 0.35 + 0.65 * max(0.0, dot(N, V));
+      blockCol += vec3(1.00, 0.48, 0.15) * (hAtt * hAtt * hNdotL * 2.4);
+    }
+
+    vec3 directLum = sunTint * (directFactor * 2.45);
+    vec3 ambLum = skyTint * (0.012 + 0.62 * (l.x * l.x) * hemi);
+    vec3 totalLit = linAO * (directLum + ambLum + blockCol);
 
     // NVIDIA DEFAULT_WATER_TRANSMITTANCE = vec3(0.60, 0.90, 0.89), IOR = 1.33, Glass IOR = 1.52
     bool isGlass = !isWater && t.a < 0.96 && rough < 0.08;
-    vec3 surfTex = isWater ? mix(t.rgb, vec3(0.18, 0.44, 0.46), 0.52) * vec3(0.60, 0.90, 0.89) : t.rgb;
+    vec3 surfTex = isWater ? pow(vec3(0.10, 0.42, 0.45), vec3(2.2)) * vec3(0.60, 0.90, 0.89) : linTex;
     albedo = surfTex * totalLit;
 
     // Foliage thin-SSS (NVIDIA LabPBR DIFFUSION_SSS, DEFAULT_CUTOUT_SSS_ALBEDO = 0.5)
     if (v_ao.g > v_ao.r * 1.08 && t.a > 0.99) {
-      float backLit = pow(max(0.0, dot(V, -sunD)), 2.5) * sunVis * l.x * sh;
-      albedo += t.rgb * vec3(0.45, 0.88, 0.20) * backLit * 0.62;
+      float backLit = pow(max(0.0, dot(V, -sunD)), 2.5) * sunVis * skyOcc * sh;
+      albedo += linTex * vec3(0.35, 0.85, 0.12) * backLit * 0.72;
     }
 
     // Specular + Fresnel + Emissives
@@ -210,12 +225,18 @@ void main() {
     vec3 H = normalize(sunD + V);
     float specPow = mix(16.0, 192.0, smoothK * smoothK);
     float spec = pow(max(0.0, dot(N, H)), specPow) * smoothK * directFactor;
-    vec3 F0 = mix(isWater ? vec3(0.0204) : (isGlass ? vec3(0.0426) : vec3(0.04)), t.rgb, metal);
+    if (u_heldLight > 0.0) {
+      float hd = length(v_pos);
+      float hAtt = max(0.0, u_heldLight - hd / 15.0);
+      spec += pow(max(0.0, dot(N, V)), mix(12.0, 96.0, smoothK)) * smoothK * hAtt * hAtt * 0.65;
+    }
+    vec3 F0 = mix(isWater ? vec3(0.0204) : (isGlass ? vec3(0.0426) : vec3(0.04)), linTex, metal);
     float fres = pow(1.0 - max(0.0, dot(N, V)), 4.5);
-    vec3 envRefl = mix(u_fogColor * 0.9, vec3(0.55, 0.78, 1.0) * (0.14 + 0.86 * u_sun), clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
-    albedo += (F0 + (1.0 - F0) * fres) * envRefl * (isWater ? 0.68 : isGlass ? 0.55 : smoothK * 0.38 * l.x)
-            + mix(sunTint, t.rgb, metal) * spec * (isWater ? 2.1 : 0.65 + metal * 0.85);
-    albedo += t.rgb * emit * (1.75 + u_rtChunk.x * 0.30);
+    vec3 linFog = pow(max(u_fogColor, vec3(0.0)), vec3(2.2));
+    vec3 envRefl = mix(linFog * 0.85, vec3(0.24, 0.46, 0.92) * (0.08 + 0.92 * u_sun), clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
+    albedo += (F0 + (1.0 - F0) * fres) * envRefl * (isWater ? 0.68 : isGlass ? 0.55 : smoothK * 0.42 * l.x)
+            + mix(sunTint, linTex, metal) * spec * (isWater ? 2.2 : 0.75 + metal * 0.9);
+    albedo += linTex * emit * (2.1 + u_rtChunk.x * 0.45);
 
     if (isWater) {
       outAlpha = clamp(mix(0.30, 0.88, fres), 0.26, 0.90) * u_alpha;
@@ -223,10 +244,10 @@ void main() {
       outAlpha = clamp(max(t.a, fres * 0.55), 0.15, 0.98) * u_alpha;
     }
 
-    // Warm Mie sun scattering into distant horizon fog (anisotropy = 0.90)
+    // Warm Mie sun scattering into distant horizon fog
     float cosFog = dot(-V, sunD);
     float mieFog = pow(max(0.0, cosFog), 4.5) * sunVis;
-    fogTarget = mix(u_fogColor, vec3(1.25, 0.74, 0.42), clamp(mieFog * (0.48 + sunLow * 0.45), 0.0, 0.78));
+    fogTarget = mix(linFog, vec3(1.15, 0.48, 0.16), clamp(mieFog * (0.45 + sunLow * 0.45), 0.0, 0.78));
 
     vec3 viewN = normalize(mat3(u_view) * N);
     gbufOut = vec4(viewN, isWater ? -0.96 : (isGlass ? 0.92 : smoothK));
@@ -245,7 +266,7 @@ void main() {
   col = mix(vec3(luma), col, u_colorCorrect.z);
   col.r += u_colorCorrect.w * 0.18;
   col.b -= u_colorCorrect.w * 0.18;
-  float maxOut = u_rtChunk.x > 0.5 ? 4.0 : 1.0;
+  float maxOut = u_rtChunk.x > 0.5 ? 8.0 : 1.0;
   o = vec4(clamp(col, 0.0, maxOut), outAlpha);
   o_gbuf = gbufOut;
 }`;
@@ -258,12 +279,14 @@ uniform mat4 u_model;
 out vec2 v_uv;
 out float v_shade;
 out float v_dist;
+out vec3 v_wpos;
 void main() {
   vec4 p = u_model * vec4(a_pos, 1.0);
   gl_Position = u_vp * p;
   v_uv = a_uv;
   v_shade = a_shade;
   v_dist = length(p.xyz);
+  v_wpos = p.xyz;
 }`;
 const MODEL_FS = `#version 300 es
 precision highp float;
@@ -274,17 +297,34 @@ uniform vec4 u_overlay;
 uniform vec3 u_fogColor;
 uniform vec2 u_fog;
 uniform float u_alphaTest;
+uniform vec4 u_rtModel; // x=0(off)|1(lit)|2(emissive sky), yzw=sunDir
 in vec2 v_uv;
 in float v_shade;
 in float v_dist;
+in vec3 v_wpos;
 out vec4 o;
 void main() {
   vec4 t = texture(u_tex, v_uv);
   if (t.a < u_alphaTest) discard;
-  vec3 c = t.rgb * u_color.rgb * u_light * v_shade;
+  vec3 c;
+  vec3 fogT = u_fogColor;
+  if (u_rtModel.x > 1.5) {
+    c = pow(max(t.rgb * u_color.rgb, vec3(0.0)), vec3(2.2)) * 1.9;
+  } else if (u_rtModel.x > 0.5) {
+    vec3 mN = normalize(cross(dFdx(v_wpos), dFdy(v_wpos)));
+    if (dot(mN, -v_wpos) < 0.0) mN = -mN;
+    vec3 sunD = normalize(u_rtModel.yzw + vec3(0.0, 0.001, 0.0));
+    float dirL = 0.58 + 0.65 * max(0.0, dot(mN, sunD));
+    vec3 linT = pow(max(t.rgb * u_color.rgb, vec3(0.0)), vec3(2.2));
+    vec3 linL = pow(max(u_light, vec3(0.0)), vec3(2.2));
+    c = linT * linL * dirL * (0.65 + 0.55 * v_shade) * 1.55;
+    fogT = pow(max(u_fogColor, vec3(0.0)), vec3(2.2));
+  } else {
+    c = t.rgb * u_color.rgb * u_light * v_shade;
+  }
   c = mix(c, u_overlay.rgb, u_overlay.a);
   float f = clamp((v_dist - u_fog.x) / (u_fog.y - u_fog.x), 0.0, 1.0);
-  o = vec4(mix(c, u_fogColor, f), t.a * u_color.a);
+  o = vec4(mix(c, fogT, f), t.a * u_color.a);
 }`;
 const SKY_VS = `#version 300 es
 out vec2 v_ndc;
@@ -309,7 +349,7 @@ void main() {
   float h = dir.y;
   vec3 col = mix(u_horizon, u_zenith, smoothstep(0.122, 0.55, h));
   if (u_rtSky > 0.5) {
-    // Physical Rayleigh + Mie atmosphere inspired by NVIDIA rtx-remix-minecraft sky_atmosphere.comp
+    // Physical Rayleigh + Mie atmosphere inspired by NVIDIA rtx-remix-minecraft sky_atmosphere.comp (linear HDR)
     vec3 sunD = normalize(u_sunDir + vec3(0.0, 0.0001, 0.0));
     float dayElev = clamp(sunD.y * 2.2, 0.0, 1.0);
     float cosT = dot(dir, sunD);
@@ -317,13 +357,13 @@ void main() {
     float g2 = g * g;
     float phaseM = 0.119366 * ((1.0 - g2) * (1.0 + cosT * cosT)) / ((2.0 + g2) * pow(max(0.05, 1.0 + g2 - 2.0 * g * cosT), 1.5));
     float rayleighZenith = smoothstep(0.02, 0.65, max(0.0, h));
-    vec3 daySky = mix(vec3(0.62, 0.80, 0.98), vec3(0.14, 0.38, 0.86), rayleighZenith);
-    vec3 nightSky = mix(vec3(0.04, 0.07, 0.16), vec3(0.015, 0.025, 0.07), rayleighZenith);
+    vec3 daySky = mix(vec3(0.32, 0.58, 0.96), vec3(0.03, 0.14, 0.68), rayleighZenith);
+    vec3 nightSky = mix(vec3(0.005, 0.012, 0.036), vec3(0.002, 0.004, 0.016), rayleighZenith);
     col = mix(nightSky, daySky, dayElev);
     float lowSun = clamp(1.0 - abs(sunD.y) * 2.4, 0.0, 1.0) * smoothstep(-0.15, 0.25, sunD.y);
-    vec3 horizonGlow = mix(vec3(0.75, 0.86, 0.96) * dayElev, vec3(1.38, 0.62, 0.26), lowSun * 0.85);
-    col = mix(horizonGlow, col, smoothstep(0.0, 0.32, max(0.0, h)));
-    col += vec3(1.35, 0.92, 0.52) * clamp(phaseM * 0.22, 0.0, 2.2) * smoothstep(-0.12, 0.25, sunD.y);
+    vec3 horizonGlow = mix(vec3(0.45, 0.68, 0.92) * dayElev, vec3(1.45, 0.36, 0.08), lowSun * 0.85);
+    col = mix(horizonGlow, col, smoothstep(0.0, 0.34, max(0.0, h)));
+    col += vec3(1.65, 0.85, 0.34) * clamp(phaseM * 0.22, 0.0, 2.8) * smoothstep(-0.12, 0.25, sunD.y);
   } else {
     vec2 a = normalize(dir.xz + vec2(1e-5)), b = normalize(u_sunDir.xz + vec2(1e-5));
     float sd = max(dot(a, b), 0.0);
@@ -352,6 +392,7 @@ precision highp sampler2DArray;
 uniform sampler2DArray u_tex;
 uniform vec3 u_fogColor;
 uniform vec2 u_fog;
+uniform float u_rtPart;
 in vec3 v_uvl;
 in vec4 v_color;
 in float v_dist;
@@ -359,8 +400,14 @@ out vec4 o;
 void main() {
   vec4 t = textureLod(u_tex, v_uvl, 0.0);
   if (t.a * v_color.a < 0.1) discard;
+  vec3 c = t.rgb * v_color.rgb;
+  vec3 fogT = u_fogColor;
+  if (u_rtPart > 0.5) {
+    c = pow(max(c, vec3(0.0)), vec3(2.2)) * 1.35;
+    fogT = pow(max(u_fogColor, vec3(0.0)), vec3(2.2));
+  }
   float f = clamp((v_dist - u_fog.x) / (u_fog.y - u_fog.x), 0.0, 1.0);
-  o = vec4(mix(t.rgb * v_color.rgb, u_fogColor, f), t.a * v_color.a);
+  o = vec4(mix(c, fogT, f), t.a * v_color.a);
 }`;
 
 // JS mirror of the shader's light curve (for entities, particles, hand)
@@ -1052,6 +1099,7 @@ export class Renderer {
     if (!this._hideCelestial) {
       this.useModel();
       const p = this.modelProg;
+      if (p.u.u_rtModel) gl.uniform4f(p.u.u_rtModel, this.pipeline.rtActive ? 2.0 : 0.0, this.sunDir[0], this.sunDir[1], this.sunDir[2]);
       gl.uniformMatrix4fv(p.u.u_vp, false, this.skyVp);
       gl.uniform2f(p.u.u_fog, 1e9, 2e9);
       gl.uniform1f(p.u.u_alphaTest, 0.0);
@@ -1296,6 +1344,7 @@ export class Renderer {
     gl.uniform2fv(p.u.u_fog, this.fog);
     gl.uniform1f(p.u.u_alphaTest, 0.1);
     gl.uniform4f(p.u.u_overlay, 0, 0, 0, 0);
+    if (p.u.u_rtModel) gl.uniform4f(p.u.u_rtModel, this.pipeline.rtActive ? 1.0 : 0.0, this.sunDir[0], this.sunDir[1], this.sunDir[2]);
     this._boundModel = true;
     return p;
   }
@@ -1477,6 +1526,7 @@ export class Renderer {
     gl.uniformMatrix4fv(pr.u.u_vp, false, this.vp);
     gl.uniform3fv(pr.u.u_fogColor, this.fogColor);
     gl.uniform2fv(pr.u.u_fog, this.fog);
+    if (pr.u.u_rtPart) gl.uniform1f(pr.u.u_rtPart, this.pipeline.rtActive ? 1.0 : 0.0);
     gl.bindVertexArray(this.partVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.partVbo);
     gl.bufferData(gl.ARRAY_BUFFER, d.subarray(0, o), gl.DYNAMIC_DRAW);

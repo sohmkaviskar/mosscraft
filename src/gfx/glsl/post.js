@@ -32,8 +32,9 @@ const float KNEE = 0.85;
 
 #ifdef SHADER_ACES
 vec3 toneMap(vec3 x) {
-  vec3 e = max(vec3(0.0), x * u_exposure * 1.12);
-  return clamp((e * (2.51 * e + 0.03)) / (e * (2.43 * e + 0.59) + 0.14), 0.0, 1.0);
+  vec3 e = max(vec3(0.0), x * u_exposure * 1.25);
+  vec3 mapped = (e * (2.51 * e + 0.03)) / (e * (2.43 * e + 0.59) + 0.14);
+  return pow(clamp(mapped, 0.0, 1.0), vec3(1.0 / 2.2));
 }
 #else
 vec3 toneMap(vec3 x) {

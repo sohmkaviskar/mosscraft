@@ -163,7 +163,7 @@ vec3 computeSSGI(vec2 uv, vec3 vPos, vec3 vNorm, vec3 baseCol, float noise, bool
     wsum += rangeW;
   }
 
-  float ao = isWater ? 1.0 : (1.0 - clamp((occ / max(1.0, float(taps))) * 1.15, 0.0, 0.58));
+  float ao = isWater ? 1.0 : (1.0 - clamp((occ / max(1.0, float(taps))) * 0.45, 0.0, 0.24));
   vec3 bounce = wsum > 0.01 ? (indirect / wsum) : vec3(0.0);
 
   // Volumetric sun shafts & warm Mie horizon scatter
@@ -178,7 +178,7 @@ vec3 computeSSGI(vec2 uv, vec3 vPos, vec3 vNorm, vec3 baseCol, float noise, bool
     godRay *= max(0.0, 1.0 - length(sunVec) * 0.82) * u_rtSun.w;
   }
 
-  return baseCol * ao + baseCol * bounce * u_rt.y + vec3(1.05, 0.78, 0.46) * (godRay * 0.34);
+  return baseCol * ao + baseCol * bounce * (u_rt.y * 1.45) + bounce * (u_rt.y * 0.08) + vec3(1.05, 0.72, 0.36) * (godRay * 0.34);
 }
 
 void main() {
@@ -230,6 +230,6 @@ void main() {
   }
 #endif
 
-  o = vec4(clamp(cur, 0.0, 4.0), 1.0);
+  o = vec4(clamp(cur, 0.0, 8.0), 1.0);
 }
 `;
