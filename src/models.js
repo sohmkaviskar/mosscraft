@@ -280,35 +280,40 @@ export class Models {
     const headPitch = lerp(e.ppitch, e.pitch, alpha);
     const a = Math.cos(sw * 0.6662), b = Math.cos(sw * 0.6662 + PI);
     const pose = this.pose;
-    for (const k in pose) delete pose[k];
-    pose.head = [headPitch, headYaw, 0];
+    const setP = (k, x, y, z) => {
+      let arr = pose[k];
+      if (!arr) arr = (pose[k] = [0, 0, 0]);
+      arr[0] = x; arr[1] = y; arr[2] = z;
+      return arr;
+    };
+    for (const k in pose) { const v = pose[k]; if (v) v[0] = v[1] = v[2] = 0; }
+    setP('head', headPitch, headYaw, 0);
     switch (kind) {
       case 'player': case 'zombie': case 'skeleton': case 'husk': case 'stray': {
-        pose.legR = [a * 1.4 * am, 0, 0];
-        pose.legL = [b * 1.4 * am, 0, 0];
+        setP('legR', a * 1.4 * am, 0, 0);
+        setP('legL', b * 1.4 * am, 0, 0);
         if (kind === 'player') {
-          pose.armR = [b * am, 0, 0];
-          pose.armL = [a * am, 0, 0];
+          const rArm = setP('armR', b * am, 0, 0);
+          setP('armL', a * am, 0, 0);
           const s = e.swingAnim ? e.swingAnim(alpha) : 0;
-          if (s > 0) pose.armR = [pose.armR[0] - Math.sin(s * PI) * 1.4, Math.sin(Math.sqrt(s) * PI * 2) * 0.2, 0];
-          if (e.sneaking) { pose.body = [0, 0, 0]; }
+          if (s > 0) { rArm[0] -= Math.sin(s * PI) * 1.4; rArm[1] = Math.sin(Math.sqrt(s) * PI * 2) * 0.2; }
         } else {
           const bob = Math.sin((e.age + alpha) * 0.067) * 0.05;
           const atk = e.attackAnim > 0 ? Math.sin(((e.attackAnim - alpha) / 6) * PI) * 0.6 : 0;
-          pose.armR = [-PI / 2 + bob - atk, 0.1, 0];
-          pose.armL = [-PI / 2 - bob - atk, -0.1, 0];
+          setP('armR', -PI / 2 + bob - atk, 0.1, 0);
+          setP('armL', -PI / 2 - bob - atk, -0.1, 0);
         }
         break;
       }
       case 'creeper': case 'pig': case 'cow': case 'sheep':
-        pose.leg0 = [a * 1.4 * am, 0, 0]; pose.leg1 = [b * 1.4 * am, 0, 0];
-        pose.leg2 = [b * 1.4 * am, 0, 0]; pose.leg3 = [a * 1.4 * am, 0, 0];
-        if (kind === 'sheep' && e.eatAnim > 0) pose.head = [0.9, 0, 0];
+        setP('leg0', a * 1.4 * am, 0, 0); setP('leg1', b * 1.4 * am, 0, 0);
+        setP('leg2', b * 1.4 * am, 0, 0); setP('leg3', a * 1.4 * am, 0, 0);
+        if (kind === 'sheep' && e.eatAnim > 0) setP('head', 0.9, 0, 0);
         break;
       case 'chicken': {
-        pose.leg0 = [a * 1.4 * am, 0, 0]; pose.leg1 = [b * 1.4 * am, 0, 0];
+        setP('leg0', a * 1.4 * am, 0, 0); setP('leg1', b * 1.4 * am, 0, 0);
         const flap = e.onGround ? 0 : (Math.sin((e.age + alpha) * 1.5) + 1) * 0.7;
-        pose.wingR = [0, 0, -flap]; pose.wingL = [0, 0, flap];
+        setP('wingR', 0, 0, -flap); setP('wingL', 0, 0, flap);
         break;
       }
       case 'spider': {
@@ -318,8 +323,8 @@ export class Models {
           const yv = -(Math.cos(sw * 0.6662 * 2 + ph) * 0.4) * am;
           const zv = Math.abs(Math.sin(sw * 0.6662 + ph) * 0.4) * am;
           const tilt = i === 0 || i === 3 ? 0.785 : 0.58;
-          pose['legR' + i] = [0, -base[i] + yv, tilt + zv];
-          pose['legL' + i] = [0, base[i] - yv, -tilt - zv];
+          setP('legR' + i, 0, -base[i] + yv, tilt + zv);
+          setP('legL' + i, 0, base[i] - yv, -tilt - zv);
         }
         break;
       }

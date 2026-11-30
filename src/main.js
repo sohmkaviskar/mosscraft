@@ -117,7 +117,7 @@ class Input {
       if (!(this.locked || this.freeLook) || !this.active) return;
       if (this._skipMove > 0) { this._skipMove--; return; }
       const p = game.player;
-      const zoomScale = game._zoomFov && game.settings.fov ? clamp(game._zoomFov / game.settings.fov, 0.15, 1) : 1;
+      const zoomScale = game._zoomFov && game.settings.fov ? clamp(game._zoomFov / game.settings.fov, 0.005, 1) : 1;
       const dx = clamp(e.movementX || 0, -80, 80);
       const dy = clamp(e.movementY || 0, -80, 80);
       p.yaw += dx * f * zoomScale;
@@ -884,11 +884,11 @@ class Game {
       }
       case 'zoom': {
         const v = (a[1] || '').toLowerCase();
-        if (v === 'reset') { this._zoomTarget = 20; this.chat('Zoom FOV reset to 20°'); }
+        if (v === 'reset') { this._zoomMag = 3.5; this.chat('Zoom reset to 3.5x'); }
         else {
-          const zf = clamp(parseFloat(v) || 20, 8, 60);
-          this._zoomTarget = zf;
-          this.chat(`Zoom FOV set to ${zf}° (hold G to zoom)`);
+          const mag = clamp(parseFloat(v) || 3.5, 1, 200);
+          this._zoomMag = mag;
+          this.chat(`Zoom set to ${mag}x (hold G and scroll 1x-200x)`);
         }
         break;
       }
@@ -972,7 +972,12 @@ class Game {
   // ---- main loop -----------------------------------------------------------------------------------
   loop(t) {
     requestAnimationFrame((n) => this.loop(n));
-    if (!frameGate(t, this.last, this.settings.maxFps)) return; // frame cap: skip this display frame
+    const cap = this.settings.maxFps;
+    if (cap > 0) {
+      if (!frameGate(t, this._gateAt || 0, cap)) return; // frame cap: skip this display frame
+      const stepMs = 1000 / cap;
+      this._gateAt = !this._gateAt || t - this._gateAt > stepMs * 2 ? t : this._gateAt + stepMs;
+    }
     const dt = Math.min(0.25, (t - this.last) / 1000);
     this.last = t;
     this.frame++;
@@ -1171,10 +1176,21 @@ class Game {
       if (ent && (!hit || ent.dist < hit.dist)) this.target = { entity: ent.entity };
       else if (hit) this.target = hit;
     }
-    // camera (with smooth G-key zoom)
+    // camera (with smooth 1x-200x G-key scroll zoom)
     const baseFov = s.fov * lerp(p.pfovMod, p.fovMod, alpha);
     const zoomHeld = !inPhoto && !this.ui.screen && this.input.action('zoom');
-    const targetFov = zoomHeld ? (this._zoomTarget || 20) : baseFov;
+    if (this._zoomMag === undefined) this._zoomMag = 3.5;
+    if (zoomHeld && this.input.wheel) {
+      this._zoomMag = clamp(this._zoomMag * (this.input.wheel < 0 ? 1.28 : 0.78), 1, 200);
+      this.input.wheel = 0;
+      if (this.ui && this.ui.itemName) {
+        this.ui.itemName.textContent = `Zoom: ${this._zoomMag >= 10 ? Math.round(this._zoomMag) : this._zoomMag.toFixed(1)}x`;
+        this.ui.itemName.classList.remove('fadeout');
+        void this.ui.itemName.offsetWidth;
+        this.ui.itemName.classList.add('fadeout');
+      }
+    }
+    const targetFov = zoomHeld ? clamp(baseFov / this._zoomMag, 0.35, baseFov) : baseFov;
     this._zoomFov = lerp(this._zoomFov || baseFov, targetFov, 0.25);
     const cam = inPhoto ? pm.cam : { x: ex, y: ey, z: ez, yaw: p.yaw, pitch: p.pitch, fov: this._zoomFov, roll: 0, bob: null };
     if (!inPhoto) {

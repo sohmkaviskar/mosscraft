@@ -517,6 +517,9 @@ export class BoatEntity extends Entity {
   }
 }
 
+const HIT_FLASH = [1, 0, 0, 0.45];
+const CREEPER_FLASH = [1, 1, 1, 0.5];
+
 export class EntityManager {
   constructor(game) {
     this.game = game;
@@ -699,12 +702,12 @@ export class EntityManager {
             const f = Math.min(1, ((e.deathTime + alpha - 1) / 20) * 1.6);
             m4.rotZ(m, m, Math.sqrt(f) * PI / 2);
           }
-          if (e.hurtTime > 0 || e.deathTime > 0) overlay = [1, 0, 0, 0.45];
+          if (e.hurtTime > 0 || e.deathTime > 0) overlay = HIT_FLASH;
           if (e.type === 'creeper' && e.fuse > 0) {
             const f = lerp(e.pfuse, e.fuse, alpha) / 28;
             const s = 1 + Math.sin(f * 100) * f * 0.01 + f * f * f * 0.35;
             m4.scale(m, m, s, 1 + f * f * 0.1, s);
-            if (!overlay && ((f * 10) | 0) % 2 === 0) overlay = [1, 1, 1, 0.5 * Math.min(1, f + 0.3)];
+            if (!overlay && ((f * 10) | 0) % 2 === 0) overlay = CREEPER_FLASH;
           }
           const light = lightRGB(e.fire > 0 ? raw | 0x0c : raw, r.sun, r.settings.gamma, this.light);
           const pose = models.poseFor(e.type, e, alpha);

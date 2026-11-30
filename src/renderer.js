@@ -945,7 +945,7 @@ export class Renderer {
     if (overlay) gl.uniform4f(p.u.u_overlay, 0, 0, 0, 0);
   }
   // draw a model-format mesh with a 2D texture. model matrix is camera-relative.
-  drawMesh(mesh, model, tex, light, color = [1, 1, 1, 1], overlay = null) {
+  drawMesh(mesh, model, tex, light, color = WHITE4, overlay = null) {
     const gl = this.gl;
     if (!this._boundModel) this.useModel();
     gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -1006,7 +1006,13 @@ export class Renderer {
     // crack overlay
     if (progress > 0) {
       const layer = texId('crack_0') + Math.min(9, Math.floor(progress * 10));
-      const buf = new ArrayBuffer(boxes.length * 6 * 4 * 16), u16 = new Uint16Array(buf), u8 = new Uint8Array(buf);
+      const needBytes = boxes.length * 6 * 4 * 16;
+      if (!this._crackBuf || this._crackBuf.byteLength < needBytes) {
+        this._crackBuf = new ArrayBuffer(Math.max(needBytes, 4096));
+        this._crackU16 = new Uint16Array(this._crackBuf);
+        this._crackU8 = new Uint8Array(this._crackBuf);
+      }
+      const u16 = this._crackU16, u8 = this._crackU8;
       let n = 0;
       const e = 0.003;
       for (const b of boxes) {
@@ -1040,7 +1046,7 @@ export class Renderer {
       gl.depthMask(false);
       gl.bindVertexArray(this.crackVao);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.crackVbo);
-      gl.bufferData(gl.ARRAY_BUFFER, buf, gl.DYNAMIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, u8.subarray(0, n * 16), gl.DYNAMIC_DRAW);
       gl.drawElements(gl.TRIANGLES, (n / 4) * 6, gl.UNSIGNED_INT, 0);
       gl.depthMask(true);
       gl.disable(gl.POLYGON_OFFSET_FILL);
@@ -1048,7 +1054,8 @@ export class Renderer {
       gl.bindVertexArray(null);
     }
     // outline
-    const out = [];
+    const out = this._selOut || (this._selOut = []);
+    out.length = 0;
     const d = Math.hypot(target.x + 0.5 - cam.x, target.y + 0.5 - cam.y, target.z + 0.5 - cam.z);
     const w = 0.0018 * Math.max(1.5, d), e = 0.004;
     for (const b of boxes) {
@@ -1057,11 +1064,13 @@ export class Renderer {
       for (const x of [x0, x1]) for (const z of [z0, z1]) pushBox(out, x - w, y0 - w, z - w, x + w, y1 + w, z + w, null);
       for (const x of [x0, x1]) for (const y of [y0, y1]) pushBox(out, x - w, y - w, z0 - w, x + w, y + w, z1 + w, null);
     }
+    if (!this._selF32 || this._selF32.length < out.length) this._selF32 = new Float32Array(Math.max(out.length, 4096));
+    this._selF32.set(out);
     const p = this.useModel();
     gl.bindTexture(gl.TEXTURE_2D, this.whiteTex);
     gl.bindVertexArray(this.dynVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.dynVbo);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(out), gl.DYNAMIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, this._selF32.subarray(0, out.length), gl.DYNAMIC_DRAW);
     const m = m4.identity(this.tmp);
     m4.translate(m, m, target.x - cam.x, target.y - cam.y, target.z - cam.z);
     gl.uniformMatrix4fv(p.u.u_model, false, m);
