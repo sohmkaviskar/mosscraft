@@ -1212,7 +1212,7 @@ export class UI {
 
     const row = el('div', 'row', m);
     this._button(row, 'Load Pack Folder...', () => fileInput.click(), 'half');
-    this._button(row, 'Done', back, 'half');
+    this._button(row, 'Done', back, 'half done-btn');
   }
 
   showShaderPacks(back) {
@@ -1280,7 +1280,7 @@ export class UI {
     el('div', 'shader-info txt', m, `WebGL2 · ${curPack ? curPack.name : 'OFF'} · ${curPack ? curPack.description : ''}`);
 
     const row = el('div', 'row', m);
-    this._button(row, 'Done', back, 'half');
+    this._button(row, 'Done', back, 'half done-btn');
     this._button(row, 'Shader Options...', () => this.showColorOptions(() => this.showShaderPacks(back)), 'half');
   }
   async showWorlds() {
@@ -2435,7 +2435,14 @@ export class UI {
     if (e.ctrlKey) return false;
     if (e.code === 'Escape') {
       if (this.screen === 'pause' || this.screen === 'journal' || container) this.close();
-      else if (this.screen === 'options' || this.screen === 'controls') { const d = this.screens.querySelector('.done-btn, .col:last-child .btn'); if (d) d.click(); }
+      else if (
+        this.screen === 'options' || this.screen === 'controls' ||
+        this.screen === 'shaders' || this.screen === 'mods' ||
+        this.screen === 'modperms' || this.screen === 'packs'
+      ) {
+        const d = this.screens.querySelector('.done-btn, .col:last-child .btn');
+        if (d) d.click();
+      }
       else if (this.screen === 'worlds') this.showTitle();
       else if (this.screen === 'create') this.showWorlds();
       return true;
