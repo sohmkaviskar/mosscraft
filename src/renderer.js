@@ -118,7 +118,7 @@ float sampleShadow(vec3 pos, vec3 geoN, vec3 lightDir) {
   float edge = max(max(abs(sc.x - 0.5), abs(sc.y - 0.5)), abs(sc.z - 0.5));
   if (edge >= 0.495) return 1.0;
   float fade = 1.0 - smoothstep(0.41, 0.495, edge);
-  float bias = 0.0014 + 0.0022 * (1.0 - max(0.0, dot(geoN, lightDir)));
+  float bias = 0.0032 + 0.0045 * (1.0 - max(0.0, dot(geoN, lightDir)));
   vec2 texel = vec2(1.0) / vec2(textureSize(u_shadowTex, 0));
   float vis = 0.0;
   vis += (sc.z - bias <= texture(u_shadowTex, sc.xy).r) ? 1.0 : 0.0;
@@ -158,16 +158,14 @@ void main() {
                + cos(v_pos.x * 8.2 + u_time * 1.9 + v_pos.z * 2.7) * 0.004;
       N = normalize(geoN + vec3(w1, 0.0, w2));
     } else {
-      float h = pbr.a;
-      float hx = textureLod(u_pbrTex, vec3(v_uvl.xy + vec2(1.0 / 16.0, 0.0), v_uvl.z), 0.0).a - h;
-      float hy = textureLod(u_pbrTex, vec3(v_uvl.xy + vec2(0.0, 1.0 / 16.0), v_uvl.z), 0.0).a - h;
-      vec3 bump = normalize(vec3(-hx * 1.35, -hy * 1.35, 1.0));
-      vec3 dpx = dFdx(v_pos), dpy = dFdy(v_pos);
-      vec2 duvx = dFdx(v_uvl.xy), duvy = dFdy(v_uvl.xy);
-      float det = duvx.x * duvy.y - duvx.y * duvy.x;
-      if (abs(det) > 1e-7) {
-        vec3 T = normalize((dpx * duvy.y - dpy * duvx.y) / det);
-        vec3 B = normalize((-dpx * duvy.x + dpy * duvx.x) / det);
+      float bumpFade = smoothstep(28.0, 6.0, length(v_pos));
+      if (bumpFade > 0.01) {
+        float h = pbr.a;
+        float hx = textureLod(u_pbrTex, vec3(v_uvl.xy + vec2(1.0 / 16.0, 0.0), v_uvl.z), 0.0).a - h;
+        float hy = textureLod(u_pbrTex, vec3(v_uvl.xy + vec2(0.0, 1.0 / 16.0), v_uvl.z), 0.0).a - h;
+        vec3 bump = normalize(vec3(-hx * 0.45 * bumpFade, -hy * 0.45 * bumpFade, 1.0));
+        vec3 T = abs(geoN.y) > 0.7 ? vec3(1.0, 0.0, 0.0) : normalize(cross(vec3(0.0, 1.0, 0.0), geoN));
+        vec3 B = normalize(cross(geoN, T));
         N = normalize(T * bump.x + B * bump.y + geoN * bump.z);
       }
     }
@@ -346,10 +344,10 @@ void main() {
     vec3 mN = normalize(cross(dFdx(v_wpos), dFdy(v_wpos)));
     if (dot(mN, -v_wpos) < 0.0) mN = -mN;
     vec3 sunD = normalize(u_rtModel.yzw + vec3(0.0, 0.001, 0.0));
-    float dirL = 0.58 + 0.65 * max(0.0, dot(mN, sunD));
+    float dirL = 0.52 + 0.48 * max(0.0, dot(mN, sunD));
     vec3 linT = pow(max(t.rgb * u_color.rgb, vec3(0.0)), vec3(2.2));
     vec3 linL = pow(max(u_light, vec3(0.0)), vec3(2.2));
-    c = linT * linL * dirL * (0.65 + 0.55 * v_shade) * 1.55;
+    c = linT * linL * dirL * (0.65 + 0.45 * v_shade) * 1.05;
     fogT = pow(max(u_fogColor, vec3(0.0)), vec3(2.2));
   } else {
     c = t.rgb * u_color.rgb * u_light * v_shade;
@@ -1284,7 +1282,7 @@ export class Renderer {
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
     gl.enable(gl.POLYGON_OFFSET_FILL);
-    gl.polygonOffset(2.0, 4.0);
+    gl.polygonOffset(2.5, 5.0);
 
     const sp = this.shadowProg;
     gl.useProgram(sp.p);

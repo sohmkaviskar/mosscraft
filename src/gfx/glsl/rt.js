@@ -110,6 +110,10 @@ vec4 traceSSR(vec2 uv, vec3 vPos, vec3 vNorm, float gMask, float noise) {
 
   vec3 V = normalize(vPos);
   vec3 R = reflect(V, vNorm);
+  if (isWater) {
+    float rdn = dot(R, vNorm);
+    if (rdn < 0.015) R = normalize(R + vNorm * (0.015 - rdn));
+  }
   float ndotv = clamp(dot(-V, vNorm), 0.0, 1.0);
   float schlickW = 0.0204 + 0.9796 * pow(1.0 - ndotv, 3.6);
   float fresnel = isWater
@@ -134,7 +138,7 @@ vec4 traceSSR(vec2 uv, vec3 vPos, vec3 vNorm, float gMask, float noise) {
       if (sceneD < 0.9999) {
         vec3 sceneV = reconstructViewPos(ruv, sceneD);
         float diff = sceneV.z - ray.z;
-        if (diff > 0.01 && diff < stepLen * 3.0) {
+        if (diff > 0.04 && diff < stepLen * 2.0 && (!isWater || texture(u_gbuf, ruv).a >= -0.1)) {
           vec3 lo = prevRay, hi = ray;
           for (int b = 0; b < 5; b++) {
             vec3 mid = 0.5 * (lo + hi);
@@ -167,8 +171,9 @@ vec4 traceSSR(vec2 uv, vec3 vPos, vec3 vNorm, float gMask, float noise) {
   }
 
   // Off-screen fallback: 3D Voxel DDA trace -> Rayleigh sky gradient
-  vec3 wPos = (u_invView * vec4(vPos, 1.0)).xyz;
+  vec3 wPos = (u_invView * vec4(vPos, 1.0)).xyz + (isWater ? vec3(0.0, 0.14, 0.0) : vec3(0.0));
   vec3 wR = normalize(mat3(u_invView) * R);
+  if (isWater && wR.y < 0.01) { wR.y = 0.01; wR = normalize(wR); }
   vec3 ddaCol;
   if (traceVoxelDDA(wPos, wR, min(40, SHADER_RT_STEPS), ddaCol)) {
     return vec4(ddaCol, clamp(fresnel * u_rt.z * (isWater ? 0.92 : 0.65), 0.0, 0.88));
