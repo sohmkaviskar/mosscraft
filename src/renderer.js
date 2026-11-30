@@ -25,12 +25,14 @@ out vec2 v_light;
 out vec3 v_pos;
 out float v_dist;
 out float v_nomip;
+out float v_anim;
 void main() {
   vec3 p = a_pos / 256.0 - 1.0 + u_offset;
   gl_Position = u_vp * vec4(p, 1.0);
   float anim = mod(a_flags, 4.0);
   float layer = a_layer + (anim > 2.5 ? u_frames.z : anim > 1.5 ? u_frames.y : anim > 0.5 ? u_frames.x : 0.0);
   v_nomip = mod(floor(a_flags / 4.0), 2.0); // bit 2 only; bits 3-7 carry sway data
+  v_anim = anim;
   v_uvl = vec3(a_uv / 128.0, layer);
   v_ao = a_color;
   v_light = u_lightOverride.x >= 0.0 ? u_lightOverride : a_light;
@@ -51,12 +53,15 @@ uniform float u_alphaTest;
 uniform vec4 u_overlay;
 uniform float u_alpha;
 uniform vec4 u_colorCorrect;
+uniform vec4 u_rtChunk;    // x=rtLevel(0..6), yzw=sunDir
+uniform float u_time;
 in vec3 v_uvl;
 in vec3 v_ao;
 in vec2 v_light;
 in vec3 v_pos;
 in float v_dist;
 in float v_nomip;
+in float v_anim;
 out vec4 o;
 vec3 lightColor(float sky, float blk) {
   float s = sky / (4.0 - 3.0 * sky);
@@ -80,7 +85,35 @@ void main() {
     l.y = max(l.y, max(0.0, u_heldLight - d / 15.0));
   }
   vec3 lit = v_ao * lightColor(l.x, l.y);
-  vec3 c = mix(t.rgb * lit, u_overlay.rgb, u_overlay.a);
+  vec3 baseRgb = t.rgb;
+  if (u_rtChunk.x > 0.5) {
+    vec3 N = normalize(cross(dFdx(v_pos), dFdy(v_pos)) + vec3(0.0, 1e-5, 0.0));
+    vec3 V = normalize(-v_pos);
+    if (dot(N, V) < 0.0) N = -N;
+    vec3 sunD = normalize(u_rtChunk.yzw);
+    float ndl = max(0.0, dot(N, sunD));
+    float skyLit = smoothstep(0.35, 0.95, l.x);
+    vec3 sunTint = mix(vec3(0.56, 0.68, 0.94), vec3(1.32, 1.12, 0.88), ndl * skyLit * (0.25 + 0.75 * u_sun));
+    lit *= mix(vec3(1.0), sunTint, clamp(0.65 + u_rtChunk.x * 0.06, 0.0, 1.0));
+    // Warm HDR glow for lava, fire, lanterns, torches & bright emitters (bloom catches >1.0)
+    if (v_anim > 1.5 || l.y > 0.80) {
+      float em = v_anim > 1.5 ? 1.85 : smoothstep(0.80, 0.98, l.y) * 1.15;
+      lit += vec3(1.35, 0.62, 0.22) * em;
+    }
+    // Glossy water wave ripples, Fresnel sky mirror & sun sparkle
+    if (v_anim > 0.5 && v_anim < 1.5) {
+      float w1 = sin(v_pos.x * 4.5 + u_time * 0.14) * cos(v_pos.z * 4.2 - u_time * 0.11);
+      float w2 = sin((v_pos.x + v_pos.z) * 8.0 - u_time * 0.19);
+      N = normalize(N + vec3(w1 * 0.09 + w2 * 0.04, 0.0, w1 * 0.07 - w2 * 0.05));
+      float fres = pow(clamp(1.0 - max(0.0, dot(N, V)), 0.0, 1.0), 2.5);
+      vec3 R = reflect(-V, N);
+      float spec = pow(max(0.0, dot(R, sunD)), 42.0) * (0.4 + 1.4 * u_sun) * skyLit;
+      vec3 skyRefl = mix(u_fogColor * 1.15, vec3(0.95, 0.78, 0.58), clamp(dot(R, sunD) * 0.5 + 0.5, 0.0, 1.0));
+      baseRgb = mix(baseRgb, skyRefl, clamp(fres * 0.78 * skyLit, 0.0, 0.78));
+      lit += vec3(1.5, 1.32, 0.95) * spec;
+    }
+  }
+  vec3 c = mix(baseRgb * lit, u_overlay.rgb, u_overlay.a);
   float f = clamp((v_dist - u_fog.x) / (u_fog.y - u_fog.x), 0.0, 1.0);
   vec3 col = mix(c, u_fogColor, f);
   // Color correction (exposure, contrast, saturation, warmth)
@@ -90,7 +123,8 @@ void main() {
   col = mix(vec3(luma), col, u_colorCorrect.z);
   col.r += u_colorCorrect.w * 0.18;
   col.b -= u_colorCorrect.w * 0.18;
-  o = vec4(clamp(col, 0.0, 1.0), t.a * u_alpha);
+  float hdrCap = u_rtChunk.x > 0.5 ? 4.0 : 1.0;
+  o = vec4(clamp(col, 0.0, hdrCap), t.a * u_alpha);
 }`;
 const MODEL_VS = `#version 300 es
 layout(location=0) in vec3 a_pos;
@@ -871,6 +905,11 @@ export class Renderer {
       this.settings.colorSaturation ?? 1,
       this.settings.colorWarmth ?? 0
     );
+    if (p.u.u_rtChunk) {
+      const rtIdx = ['off', 'lite', 'low', 'medium', 'high', 'ultra', 'extreme'].indexOf(this.pipeline.rtTier || 'off');
+      gl.uniform4f(p.u.u_rtChunk, Math.max(0, rtIdx), this.sunDir[0], this.sunDir[1], this.sunDir[2]);
+    }
+    if (p.u.u_time) gl.uniform1f(p.u.u_time, (this.env && this.env.time) || 0);
     this._boundModel = false;
     return p;
   }

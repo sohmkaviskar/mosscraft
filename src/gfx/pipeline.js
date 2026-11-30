@@ -38,6 +38,7 @@ export function passesFor(tier) {
 export function finalDefines(tier, preset, withBloom, withDof = false, withPhotoFx = false, rtTier = 'off', upscaler = 'off') {
   let d = tier === 'off' ? ['SHADER_PIPELINE'] : tierDefines(tier, preset);
   if (!withBloom) d = d.filter((x) => !x.startsWith('SHADER_BLOOM_MIPS'));
+  else if (!d.some((x) => x.startsWith('SHADER_BLOOM_MIPS'))) d.push('SHADER_BLOOM_MIPS 4');
   if (withDof) d = [...d, 'SHADER_DOF'];
   if (withPhotoFx) d = [...d, 'SHADER_PHOTO_FX'];
   if (isRtTier(rtTier) && rtTier !== 'off') {
@@ -146,8 +147,11 @@ export class ShaderPipeline {
     this.stats.setups++;
     if ((this.requested === 'off' && !this.dof.enabled && !this.photoFx.enabled && this.rtTier === 'off' && this.upscaler === 'off') || this.lost) return;
     try {
-      const wantBloom = this.requested !== 'off' && this.budget_of(this.requested).bloomMips > 0;
-      for (const pass of passesFor(this.requested)) {
+      const rtBloom = this.rtTier !== 'off' && this.rtTier !== 'lite';
+      const wantBloom = (this.requested !== 'off' && this.budget_of(this.requested).bloomMips > 0) || rtBloom;
+      const passes = new Set(passesFor(this.requested));
+      if (wantBloom) { passes.add('composite_bright'); passes.add('composite_down'); passes.add('composite_up'); }
+      for (const pass of passes) {
         if (pass === 'final') continue;
         this.programs[pass] = this.variants.get(pass, []);
       }
@@ -211,9 +215,10 @@ export class ShaderPipeline {
       this.bloomKey = ''; // the chain depends on the scene size
     }
     if (this.bloomOn) {
-      const key = w + 'x' + h;
+      const mips = this.requested !== 'off' && this.budget.bloomMips > 0 ? this.budget.bloomMips : 5;
+      const key = w + 'x' + h + ':' + mips;
       if (key !== this.bloomKey) {
-        if (!this.targets.allocBloom(bloomChain(w, h, this.budget.bloomMips))) this._disableBloom(new Error('incomplete bloom framebuffer'));
+        if (!this.targets.allocBloom(bloomChain(w, h, mips))) this._disableBloom(new Error('incomplete bloom framebuffer'));
         else this.bloomKey = key;
       }
     }
@@ -286,7 +291,7 @@ export class ShaderPipeline {
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, this.targets.bloom[0].tex);
       gl.uniform1i(p.u.u_bloom, 1);
-      gl.uniform1f(p.u.u_bloomStrength, look.bloomStrength);
+      gl.uniform1f(p.u.u_bloomStrength, this.effective === 'off' ? 0.36 : look.bloomStrength);
     }
     const needDepth = this.dof.enabled || this.rtTier !== 'off';
     if (needDepth && p.u.u_depth) {
@@ -299,7 +304,16 @@ export class ShaderPipeline {
       }
       if (this.rtTier !== 'off' && p.u.u_rt) {
         const rb = rtBudget(this.rtTier);
-        gl.uniform4f(p.u.u_rt, rb.giRadius, 0.28 + rb.giSamples * 0.015, rb.ssr ? 0.55 : 0.0, Math.max(48, (r.far || 160) * 2));
+        gl.uniform4f(p.u.u_rt, rb.giRadius, 0.38 + rb.giSamples * 0.025, rb.ssr ? 0.68 : 0.0, Math.max(48, (r.far || 160) * 2));
+        if (p.u.u_rtSun && r.sunDir && r.vp) {
+          const sd = r.sunDir, vp = r.vp;
+          const cx = vp[0] * sd[0] + vp[4] * sd[1] + vp[8] * sd[2];
+          const cy = vp[1] * sd[0] + vp[5] * sd[1] + vp[9] * sd[2];
+          const cw = vp[3] * sd[0] + vp[7] * sd[1] + vp[11] * sd[2];
+          const sx = Math.abs(cw) > 1e-4 ? (cx / Math.abs(cw)) * 0.5 + 0.5 : 0.5;
+          const sy = Math.abs(cw) > 1e-4 ? (cy / Math.abs(cw)) * 0.5 + 0.5 : 0.75;
+          gl.uniform4f(p.u.u_rtSun, sx, sy, cw > 0 ? 1 : -1, r.sun || 0);
+        }
       }
     }
     if (this.upscaler !== 'off' && p.u.u_casSharp) {
