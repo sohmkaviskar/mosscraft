@@ -202,6 +202,54 @@ export const SHADER_PACKS = Object.freeze([
     preset: 'cinematic',
     description: 'Ultra atmospheric cinematic preset with volumetric light shafts.',
   },
+  {
+    id: 'rtx-lite',
+    name: 'FableCraft RTX (Lite)',
+    tier: 'off',
+    preset: 'vanilla',
+    rtTier: 'lite',
+    description: 'Entry Screen-Space GI + 512px shadows + LabPBR materials & ACES.',
+  },
+  {
+    id: 'rtx-low',
+    name: 'FableCraft RTX (Low)',
+    tier: 'off',
+    preset: 'vanilla',
+    rtTier: 'low',
+    description: 'SSR mirror water, temporal SSGI, 1024px sun shadows & analytic lights.',
+  },
+  {
+    id: 'rtx-medium',
+    name: 'FableCraft RTX (Medium)',
+    tier: 'off',
+    preset: 'vanilla',
+    rtTier: 'medium',
+    description: 'Balanced 3D Voxel DDA reflections, 3D shadow god rays & SVGF denoiser.',
+  },
+  {
+    id: 'rtx-high',
+    name: 'FableCraft RTX (High)',
+    tier: 'off',
+    preset: 'vanilla',
+    rtTier: 'high',
+    description: '2048px soft shadows, native-res SSR+SSGI, 3D DDA & volumetric sunbeams.',
+  },
+  {
+    id: 'rtx-ultra',
+    name: 'FableCraft RTX (Ultra)',
+    tier: 'off',
+    preset: 'vanilla',
+    rtTier: 'ultra',
+    description: 'High-sample 3D hemisphere GI, deep water reflections & full PBR.',
+  },
+  {
+    id: 'rtx-extreme',
+    name: 'FableCraft RTX (Extreme)',
+    tier: 'off',
+    preset: 'vanilla',
+    rtTier: 'extreme',
+    description: 'Maximum 48-step ray march & 16-tap SSGI quality.',
+  },
 ]);
 
 export function filterMods(query = '', category = 'all') {
@@ -219,9 +267,14 @@ export function isModEnabled(mod, settings) {
 }
 
 export function activeShaderPackId(settings) {
+  const rt = (settings && settings.rtTier) || 'off';
+  if (rt !== 'off') {
+    const rtxPack = SHADER_PACKS.find((p) => p.rtTier === rt);
+    if (rtxPack) return rtxPack.id;
+  }
   const tier = (settings && settings.shaderTier) || 'off';
   const preset = (settings && settings.shaderPreset) || 'vanilla';
-  const found = SHADER_PACKS.find((p) => p.tier === tier && p.preset === preset);
+  const found = SHADER_PACKS.find((p) => !p.rtTier && p.tier === tier && p.preset === preset);
   return found ? found.id : 'off-vanilla';
 }
 
@@ -230,5 +283,6 @@ export function applyShaderPack(settings, packId) {
   if (!pack || !settings) return false;
   settings.shaderTier = pack.tier;
   settings.shaderPreset = pack.preset;
+  settings.rtTier = pack.rtTier || 'off';
   return true;
 }

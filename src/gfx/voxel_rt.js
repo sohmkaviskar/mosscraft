@@ -166,9 +166,9 @@ export class VoxelRTVolume {
         const rgb = lightRgbForKey(blk ? blk.key : '');
         this.cachedLights[i] = {
           x: c.x, y: c.y, z: c.z,
-          radius: 4.5 + c.emit * 0.72,
+          radius: 4.0 + c.emit * 0.5,
           r: rgb[0], g: rgb[1], b: rgb[2],
-          intensity: (c.emit / 15) * 3.2,
+          intensity: (c.emit / 15) * 1.45,
         };
       }
       this.lightCount = count;

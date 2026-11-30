@@ -195,12 +195,12 @@ void main() {
     float skyOcc = smoothstep(0.06, 0.48, l.x);
     float directFactor = sh * NdotL * skyOcc * (u_rtChunk.z > 0.05 ? sunVis : 0.09);
 
-    vec3 sunTint = mix(sunTrans * 1.15, vec3(1.25, 0.68, 0.32), sunLow * 0.65);
-    vec3 skyTint = mix(vec3(0.008, 0.016, 0.048), vec3(0.09, 0.18, 0.44), clamp(u_sun, 0.0, 1.0));
+    vec3 sunTint = mix(sunTrans * 0.98, vec3(1.18, 0.65, 0.30), sunLow * 0.65);
+    vec3 skyTint = mix(vec3(0.008, 0.016, 0.048), vec3(0.08, 0.16, 0.40), clamp(u_sun, 0.0, 1.0));
     float hemi = 0.62 + 0.38 * N.y;
 
     // NVIDIA BlockLightDefaults.TORCH_COLOR (1.0, 0.35, 0.1) + WARM (1.0, 0.57, 0.30) + held-torch directional NdotL
-    float blkBaseMul = u_lightCount > 0 ? 2.1 : 3.2;
+    float blkBaseMul = u_lightCount > 0 ? 1.15 : 2.1;
     vec3 blockCol = vec3(1.00, 0.42, 0.12) * (pow(l.y, 1.65) * blkBaseMul);
     if (u_lightOverride.x < 0.0 && u_lightCount > 0) {
       for (int li = 0; li < 32; li++) {
@@ -213,7 +213,7 @@ void main() {
           float dist = sqrt(max(1e-4, d2));
           float ndl = max(0.0, dot(N, toL / dist));
           float att = clamp(1.0 - dist / rad, 0.0, 1.0);
-          att = (att * att) / (1.0 + d2 * 0.25);
+          att = (att * att) / (1.0 + d2 * 0.35);
           vec4 lColI = texelFetch(u_lightsTex, ivec2(li, 1), 0);
           blockCol += lColI.rgb * (lColI.a * att * (0.25 + 0.75 * ndl));
         }
@@ -223,12 +223,12 @@ void main() {
       float hd = length(v_pos);
       float hAtt = max(0.0, u_heldLight - hd / 15.0);
       float hNdotL = 0.35 + 0.65 * max(0.0, dot(N, V));
-      blockCol += vec3(1.00, 0.48, 0.15) * (hAtt * hAtt * hNdotL * 1.8);
+      blockCol += vec3(1.00, 0.48, 0.15) * (hAtt * hAtt * hNdotL * 1.4);
     }
 
-    vec3 directLum = sunTint * (directFactor * 1.18);
-    vec3 ambLum = skyTint * (0.012 + 0.42 * (l.x * l.x) * hemi);
-    vec3 totalLit = linAO * (directLum + ambLum + blockCol);
+    vec3 directLum = sunTint * (directFactor * 1.02);
+    vec3 ambLum = skyTint * (0.012 + 0.38 * (l.x * l.x) * hemi);
+    vec3 totalLit = linAO * (directLum + ambLum + blockCol * mix(1.0, 0.30, clamp(directFactor, 0.0, 1.0)));
 
     // NVIDIA DEFAULT_WATER_TRANSMITTANCE = vec3(0.60, 0.90, 0.89), IOR = 1.33, Glass IOR = 1.52
     bool isGlass = !isWater && t.a < 0.96 && rough < 0.08;
@@ -255,9 +255,9 @@ void main() {
     float fres = pow(1.0 - max(0.0, dot(N, V)), 4.5);
     vec3 linFog = pow(max(u_fogColor, vec3(0.0)), vec3(2.2));
     vec3 envRefl = mix(linFog * 0.85, vec3(0.24, 0.46, 0.92) * (0.08 + 0.92 * u_sun), clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
-    albedo += (F0 + (1.0 - F0) * fres) * envRefl * (isWater ? 0.68 : isGlass ? 0.55 : smoothK * 0.42 * l.x)
-            + mix(sunTint, linTex, metal) * spec * (isWater ? 2.2 : 0.75 + metal * 0.9);
-    albedo += linTex * emit * (2.1 + u_rtChunk.x * 0.45);
+    albedo += (F0 + (1.0 - F0) * fres) * envRefl * (isWater ? 0.55 : isGlass ? 0.16 : smoothK * 0.32 * l.x)
+            + mix(sunTint, linTex, metal) * spec * (isWater ? 1.8 : isGlass ? 0.25 : 0.65 + metal * 0.85);
+    albedo += linTex * emit * (1.55 + u_rtChunk.x * 0.25);
 
     if (isWater) {
       outAlpha = clamp(mix(0.30, 0.88, fres), 0.26, 0.90) * u_alpha;

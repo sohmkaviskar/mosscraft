@@ -201,7 +201,7 @@ vec3 computeVolumetricShafts(vec3 wPos, float maxDist, float noise) {
     }
   }
   float fogDens = (accum / float(steps)) * smoothstep(2.0, 22.0, dist) * phase * u_sunWorld.w;
-  return vec3(1.15, 0.86, 0.50) * (fogDens * 0.16);
+  return vec3(1.15, 0.86, 0.50) * (fogDens * 0.08);
 }
 
 vec3 computeSSGI(vec2 uv, vec3 vPos, vec3 vNorm, vec3 baseCol, float noise, bool isWater) {
@@ -246,7 +246,7 @@ vec3 computeSSGI(vec2 uv, vec3 vPos, vec3 vNorm, vec3 baseCol, float noise, bool
 
   float ao = isWater ? 1.0 : (1.0 - clamp((occ / max(1.0, float(taps))) * 0.45, 0.0, 0.24));
   vec3 bounce = wsum > 0.01 ? (indirect / wsum) : vec3(0.0);
-  return baseCol * ao + baseCol * bounce * (u_rt.y * 1.45) + bounce * (u_rt.y * 0.08);
+  return baseCol * ao + baseCol * bounce * (u_rt.y * 0.85) + bounce * (u_rt.y * 0.03);
 }
 
 void main() {
