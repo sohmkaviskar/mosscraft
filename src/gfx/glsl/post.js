@@ -104,22 +104,32 @@ vec3 applyScreenSpaceRT(vec2 uv, vec3 baseCol) {
   }
   float ao = 1.0 - clamp((occ / max(1.0, float(taps))) * 1.15, 0.0, 0.58);
   vec3 bounce = gi / max(1.0, wsum);
-  // Directional screen-space contact shadows toward sun
+  // Directional screen-space contact shadows + volumetric god-rays toward sun
   float sunShadow = 1.0;
+  float godRay = 0.0;
   if (u_rtSun.w > 0.05) {
-    vec2 sunDir2 = normalize(u_rtSun.xy - uv + vec2(1e-4)) * u_rtSun.z;
+    vec2 sunVec = u_rtSun.xy - uv;
+    vec2 sunDir2 = normalize(sunVec + vec2(1e-4)) * u_rtSun.z;
     int sSteps = min(16, SHADER_RT_STEPS);
     float hits = 0.0;
     for (int s = 1; s <= 16; s++) {
       if (s > sSteps) break;
-      vec2 suv = uv + sunDir2 * (0.004 * (float(s) + noise));
+      vec2 suv = uv + sunDir2 * (0.005 * (float(s) + noise));
       if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) break;
       float sz = rtLinDepth(texture(u_depth, suv).r);
-      if (cz - sz > 0.08 && cz - sz < 3.8) { hits += 1.0; }
+      if (cz - sz > 0.08 && cz - sz < 4.5) hits += 1.0;
     }
-    sunShadow = mix(1.0, 0.48, clamp(hits / 3.0, 0.0, 1.0) * u_rtSun.w);
+    sunShadow = mix(1.0, 0.36, clamp(hits / 2.5, 0.0, 1.0) * u_rtSun.w);
+    if (u_rtSun.z > 0.0) {
+      vec2 grStep = sunVec * (1.0 / 12.0);
+      for (int g = 1; g <= 10; g++) {
+        vec2 guv = clamp(uv + grStep * (float(g) - 0.5 + noise * 0.5), 0.0, 1.0);
+        if (texture(u_depth, guv).r >= 0.9999) godRay += 0.1;
+      }
+      godRay *= max(0.0, 1.0 - length(sunVec) * 0.85) * u_rtSun.w;
+    }
   }
-  vec3 outCol = baseCol * ao * sunShadow + baseCol * bounce * u_rt.y;
+  vec3 outCol = baseCol * ao * sunShadow + baseCol * bounce * (u_rt.y * 1.25) + vec3(1.0, 0.78, 0.45) * (godRay * 0.32);
 #ifdef SHADER_RT_SSR
   // Screen-space reflection ray march (realism-effects inspired)
   vec3 viewDir = normalize(vec3(uv * 2.0 - 1.0, -1.0));

@@ -250,7 +250,7 @@ export class ShaderPipeline {
       gl.bindTexture(gl.TEXTURE_2D, src);
       gl.uniform1i(prog.u.u_src, 0);
       gl.uniform2f(prog.u.u_px, 1 / srcW, 1 / srcH);
-      gl.uniform1f(prog.u.u_threshold, look.bloomThreshold);
+      gl.uniform1f(prog.u.u_threshold, this.rtTier !== 'off' && this.effective === 'off' ? 0.62 : look.bloomThreshold);
       gl.uniform1f(prog.u.u_skyThreshold, SKY_BLOOM_THRESHOLD);
       if (prog.u.u_depth) gl.uniform1i(prog.u.u_depth, 1); // bright pass: scene depth on unit 1
       this._tri();
@@ -375,6 +375,9 @@ export class ShaderPipeline {
         }
       }
     }
-    return this.variants.tryAll(plan);
+      for (const rt of ['lite', 'low', 'medium', 'high', 'ultra', 'extreme']) {
+        plan.push({ name: `rt|${rt}|cas`, pass: 'final', defines: finalDefines('off', 'cinematic', rt !== 'lite', false, false, rt, 'quality') });
+      }
+      return this.variants.tryAll(plan);
   }
 }

@@ -92,25 +92,41 @@ void main() {
     if (dot(N, V) < 0.0) N = -N;
     vec3 sunD = normalize(u_rtChunk.yzw);
     float ndl = max(0.0, dot(N, sunD));
-    float skyLit = smoothstep(0.35, 0.95, l.x);
-    vec3 sunTint = mix(vec3(0.56, 0.68, 0.94), vec3(1.32, 1.12, 0.88), ndl * skyLit * (0.25 + 0.75 * u_sun));
-    lit *= mix(vec3(1.0), sunTint, clamp(0.65 + u_rtChunk.x * 0.06, 0.0, 1.0));
-    // Warm HDR glow for lava, fire, lanterns, torches & bright emitters (bloom catches >1.0)
-    if (v_anim > 1.5 || l.y > 0.80) {
-      float em = v_anim > 1.5 ? 1.85 : smoothstep(0.80, 0.98, l.y) * 1.15;
-      lit += vec3(1.35, 0.62, 0.22) * em;
+    float skyLit = smoothstep(0.25, 0.95, l.x);
+    float rtStrength = clamp(0.60 + u_rtChunk.x * 0.065, 0.0, 1.0);
+    // Crisp sunlit gold vs deep cool sky shadows (RTX / Vibrant Visuals contrast)
+    vec3 shadowCol = vec3(0.38, 0.48, 0.78);
+    vec3 sunCol = vec3(1.48, 1.24, 0.92);
+    vec3 sunTint = mix(shadowCol, sunCol, pow(ndl, 0.85) * skyLit * (0.2 + 0.8 * u_sun));
+    // Subsurface glow on backlit foliage & grass
+    if (v_nomip > 0.5 && v_anim < 0.5 && skyLit > 0.4) {
+      float backLit = pow(max(0.0, dot(-V, sunD)), 2.0);
+      sunTint += vec3(0.32, 0.46, 0.14) * backLit * u_sun;
     }
-    // Glossy water wave ripples, Fresnel sky mirror & sun sparkle
+    lit *= mix(vec3(1.0), sunTint, rtStrength);
+    // Rich warm HDR block-light radiance (torches, lava, lamps)
+    if (l.y > 0.15) {
+      float bPow = pow(l.y, 1.5);
+      lit += vec3(1.25, 0.52, 0.14) * bPow * 0.85;
+    }
+    if (v_anim > 1.5 || l.y > 0.82) {
+      float em = v_anim > 1.5 ? 2.4 : smoothstep(0.82, 0.98, l.y) * 1.65;
+      lit += vec3(1.6, 0.72, 0.24) * em;
+    }
+    // Glossy Fresnel reflections & specular sparkle on water and translucent glass
     if (v_anim > 0.5 && v_anim < 1.5) {
       float w1 = sin(v_pos.x * 4.5 + u_time * 0.14) * cos(v_pos.z * 4.2 - u_time * 0.11);
       float w2 = sin((v_pos.x + v_pos.z) * 8.0 - u_time * 0.19);
-      N = normalize(N + vec3(w1 * 0.09 + w2 * 0.04, 0.0, w1 * 0.07 - w2 * 0.05));
-      float fres = pow(clamp(1.0 - max(0.0, dot(N, V)), 0.0, 1.0), 2.5);
+      N = normalize(N + vec3(w1 * 0.11 + w2 * 0.05, 0.0, w1 * 0.09 - w2 * 0.06));
+      float fres = pow(clamp(1.0 - max(0.0, dot(N, V)), 0.0, 1.0), 2.0);
       vec3 R = reflect(-V, N);
-      float spec = pow(max(0.0, dot(R, sunD)), 42.0) * (0.4 + 1.4 * u_sun) * skyLit;
-      vec3 skyRefl = mix(u_fogColor * 1.15, vec3(0.95, 0.78, 0.58), clamp(dot(R, sunD) * 0.5 + 0.5, 0.0, 1.0));
-      baseRgb = mix(baseRgb, skyRefl, clamp(fres * 0.78 * skyLit, 0.0, 0.78));
-      lit += vec3(1.5, 1.32, 0.95) * spec;
+      float spec = pow(max(0.0, dot(R, sunD)), 36.0) * (0.5 + 1.8 * u_sun) * skyLit;
+      vec3 skyRefl = mix(u_fogColor * 1.25, vec3(1.0, 0.82, 0.56), clamp(dot(R, sunD) * 0.5 + 0.5, 0.0, 1.0));
+      baseRgb = mix(baseRgb, skyRefl, clamp((0.18 + fres * 0.72) * skyLit, 0.0, 0.86));
+      lit += vec3(1.8, 1.55, 1.1) * spec;
+    } else if (t.a < 0.96 && t.a > 0.05) {
+      float fresG = pow(clamp(1.0 - max(0.0, dot(N, V)), 0.0, 1.0), 2.5);
+      lit += mix(u_fogColor, vec3(1.0, 0.92, 0.82), 0.35) * (0.12 + fresG * 0.65);
     }
   }
   vec3 c = mix(baseRgb * lit, u_overlay.rgb, u_overlay.a);
