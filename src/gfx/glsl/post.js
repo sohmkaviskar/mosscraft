@@ -39,6 +39,21 @@ vec3 grade(vec3 c) {
   float l = dot(c, vec3(0.299, 0.587, 0.114));
   return clamp(mix(vec3(l), c, u_saturation), 0.0, 1.0);
 }
+#ifdef SHADER_CAS
+uniform float u_casSharp;
+vec3 sampleSceneCAS(vec2 uv) {
+  vec3 e = texture(u_scene, uv).rgb;
+  vec3 b = texture(u_scene, uv + vec2(0.0, -u_px.y)).rgb;
+  vec3 d = texture(u_scene, uv + vec2(-u_px.x, 0.0)).rgb;
+  vec3 f = texture(u_scene, uv + vec2(u_px.x, 0.0)).rgb;
+  vec3 h = texture(u_scene, uv + vec2(0.0, u_px.y)).rgb;
+  vec3 mn = min(e, min(min(b, d), min(f, h)));
+  vec3 mx = max(e, max(max(b, d), max(f, h)));
+  vec3 amp = clamp(min(mn, 1.0 - mx) / max(mx, vec3(0.0001)), 0.0, 1.0);
+  float w = -0.18 * u_casSharp;
+  return clamp((e + (b + d + f + h) * (w * dot(amp, vec3(0.3333)))) / (1.0 + 4.0 * w * dot(amp, vec3(0.3333))), 0.0, 4.0);
+}
+#endif
 #ifdef SHADER_DOF
 uniform sampler2D u_depth;
 uniform vec4 u_dof;      // x=focusDist, y=aperture, z=maxBlur, w=far
@@ -75,7 +90,11 @@ vec3 shade(vec2 uv) {
     c = texture(u_scene, uv).rgb;
   }
 #else
+  #ifdef SHADER_CAS
+  vec3 c = sampleSceneCAS(uv);
+  #else
   vec3 c = texture(u_scene, uv).rgb;
+  #endif
 #endif
 #ifdef SHADER_BLOOM_MIPS
   c += texture(u_bloom, uv).rgb * u_bloomStrength;

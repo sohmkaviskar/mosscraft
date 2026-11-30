@@ -16,7 +16,7 @@ import { Save } from './save.js';
 import { installFont } from './font.js';
 import { loadFolderPack, resetTextures } from './textures.js';
 import { platform } from './platform.js';
-import { sanitizeShaderSettings } from './gfx/tiers.js';
+import { sanitizeShaderSettings, RT_TIERS, RT_LABELS } from './gfx/tiers.js';
 import { OPTION_DEFAULTS, sanitizeOptions, frameGate, FOG_START, CROSSHAIR_SCALE } from './options.js';
 import { KEYBIND_DEFAULTS, sanitizeKeybinds } from './keybinds.js';
 import { ControllerSys } from './controller.js';
@@ -456,7 +456,7 @@ class Game {
     this.audio.overhaul = s.modSounds !== false;
     this.audio.vol = { master: s.master, sfx: s.sfx, music: s.music };
     this.audio.applyVolume();
-    r.setShaderSettings(s.shaderTier, s.shaderPreset);
+    r.setShaderSettings(s.shaderTier, s.shaderPreset, s.rtTier, s.upscaler);
     r.settings.renderScale = s.renderScale;                                   // resolution
     r.settings.fogStart = s.fogFar ? FOG_START.far : FOG_START.normal;       // where fog begins
     r.settings.colorExposure = s.colorExposure;
@@ -889,6 +889,24 @@ class Game {
           const mag = clamp(parseFloat(v) || 3.5, 1, 200);
           this._zoomMag = mag;
           this.chat(`Zoom set to ${mag}x (hold G and scroll 1x-200x)`);
+        }
+        break;
+      }
+      case 'rtx': {
+        const v = (a[1] || '').toLowerCase();
+        if (!v) {
+          const next = RT_TIERS[(RT_TIERS.indexOf(this.settings.rtTier) + 1) % RT_TIERS.length];
+          this.settings.rtTier = next;
+          this.applySettings();
+          this.saveSettings();
+          this.chat(`Screen-Space RT: ${RT_LABELS[next]}`, '#55ff55');
+        } else if (RT_TIERS.includes(v)) {
+          this.settings.rtTier = v;
+          this.applySettings();
+          this.saveSettings();
+          this.chat(`Screen-Space RT set to ${RT_LABELS[v]}`, '#55ff55');
+        } else {
+          err(`Usage: /rtx <${RT_TIERS.join('|')}>`);
         }
         break;
       }

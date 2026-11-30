@@ -5,41 +5,85 @@ export class RenderTargets {
   constructor(gl) {
     this.gl = gl;
     this.scene = null;   // { fbo, color, depth, width, height }
+    this.history = null; // [texA, texB] for temporal SSGI/SSR reprojection
+    this.histFbo = null;
+    this.histIdx = 0;
+    this.hasFloat = !!(gl && typeof gl.getExtension === 'function' && gl.getExtension('EXT_color_buffer_float'));
   }
 
-  // Colour is RGBA8 (works on every WebGL2 device); depth is a texture so it can be copied and sampled.
-  // Returns false if the framebuffer is not complete.
-  allocScene(width, height) {
+  _createColorDepthTarget(width, height, withDepth = true) {
     const gl = this.gl;
+    const mkTex = (fmt) => {
+      const color = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, color);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, fmt, width, height);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      let depth = null;
+      if (withDepth) {
+        depth = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, depth);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, width, height);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      }
+      const fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, color, 0);
+      if (depth) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0);
+      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      if (status !== gl.FRAMEBUFFER_COMPLETE) {
+        this.lastStatus = status;
+        gl.deleteFramebuffer(fbo);
+        gl.deleteTexture(color);
+        if (depth) gl.deleteTexture(depth);
+        return null;
+      }
+      return { fbo, color, depth, width, height };
+    };
+    if (this.hasFloat && gl.RGBA16F) {
+      const hdr = mkTex(gl.RGBA16F);
+      if (hdr) return hdr;
+    }
+    return mkTex(gl.RGBA8);
+  }
+
+  // Colour uses RGBA16F when EXT_color_buffer_float is available (true HDR), falling back cleanly to RGBA8.
+  allocScene(width, height) {
     this.releaseScene();
-    const color = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, color);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    const depth = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, depth);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, width, height);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    const fbo = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, color, 0);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0);
-    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.bindTexture(gl.TEXTURE_2D, null);
-    this.scene = { fbo, color, depth, width, height };
-    if (status !== gl.FRAMEBUFFER_COMPLETE) {
-      this.lastStatus = status;
-      this.releaseScene();
+    this.scene = this._createColorDepthTarget(width, height, true);
+    return !!this.scene;
+  }
+
+  allocHistory(width, height) {
+    const gl = this.gl;
+    this.releaseHistory();
+    const a = this._createColorDepthTarget(width, height, false);
+    const b = this._createColorDepthTarget(width, height, false);
+    if (!a || !b) {
+      if (a) { gl.deleteFramebuffer(a.fbo); gl.deleteTexture(a.color); }
+      if (b) { gl.deleteFramebuffer(b.fbo); gl.deleteTexture(b.color); }
       return false;
     }
+    this.history = [a, b];
+    this.histIdx = 0;
     return true;
+  }
+
+  releaseHistory() {
+    const gl = this.gl;
+    if (!this.history) return;
+    for (const h of this.history) {
+      gl.deleteFramebuffer(h.fbo);
+      gl.deleteTexture(h.color);
+    }
+    this.history = null;
   }
 
   releaseScene() {
@@ -90,12 +134,14 @@ export class RenderTargets {
 
   releaseAll() {
     this.releaseScene();
+    this.releaseHistory();
     this.releaseBloom();
   }
 
   // after a lost context the handles are gone; just forget them
   forget() {
     this.scene = null;
+    this.history = null;
     this.bloom = null;
   }
 }

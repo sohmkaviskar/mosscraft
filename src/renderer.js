@@ -1,7 +1,7 @@
 // WebGL2 renderer: terrain, sky, clouds, entities, particles, overlays and the first-person hand.
 import { m4, Frustum, clamp, lerp } from './math.js';
 import { TEX, texId, ANIM_FRAMES, B, blocks, BLOCK_CAP, SHAPE, SH, WH, getBoxes } from './blocks.js';
-import { buildArrayData, getTex, sunImage, moonImage } from './textures.js';
+import { buildArrayData, buildPbrArrayData, getTex, sunImage, moonImage } from './textures.js';
 import { meshSingle, FACE_SHADE } from './mesher.js';
 import { items, I } from './items.js';
 import { mulberry32, Perlin } from './noise.js';
@@ -25,12 +25,14 @@ out vec2 v_light;
 out vec3 v_pos;
 out float v_dist;
 out float v_nomip;
+out float v_anim;
 void main() {
   vec3 p = a_pos / 256.0 - 1.0 + u_offset;
   gl_Position = u_vp * vec4(p, 1.0);
   float anim = mod(a_flags, 4.0);
   float layer = a_layer + (anim > 2.5 ? u_frames.z : anim > 1.5 ? u_frames.y : anim > 0.5 ? u_frames.x : 0.0);
   v_nomip = mod(floor(a_flags / 4.0), 2.0); // bit 2 only; bits 3-7 carry sway data
+  v_anim = anim;
   v_uvl = vec3(a_uv / 128.0, layer);
   v_ao = a_color;
   v_light = u_lightOverride.x >= 0.0 ? u_lightOverride : a_light;
@@ -41,6 +43,7 @@ const CHUNK_FS = `#version 300 es
 precision highp float;
 precision highp sampler2DArray;
 uniform sampler2DArray u_tex;
+uniform sampler2DArray u_pbrTex;
 uniform float u_sun;
 uniform float u_gamma;
 uniform float u_heldLight;
@@ -51,12 +54,15 @@ uniform float u_alphaTest;
 uniform vec4 u_overlay;
 uniform float u_alpha;
 uniform vec4 u_colorCorrect;
+uniform vec4 u_rtChunk; // x=rtLevel (0..6), yzw=sunDir
+uniform float u_time;
 in vec3 v_uvl;
 in vec3 v_ao;
 in vec2 v_light;
 in vec3 v_pos;
 in float v_dist;
 in float v_nomip;
+in float v_anim;
 out vec4 o;
 vec3 lightColor(float sky, float blk) {
   float s = sky / (4.0 - 3.0 * sky);
@@ -80,7 +86,66 @@ void main() {
     l.y = max(l.y, max(0.0, u_heldLight - d / 15.0));
   }
   vec3 lit = v_ao * lightColor(l.x, l.y);
-  vec3 c = mix(t.rgb * lit, u_overlay.rgb, u_overlay.a);
+  vec3 albedo = t.rgb * lit;
+
+  if (u_rtChunk.x > 0.5 && u_lightOverride.x < 0.0) {
+    vec4 pbr = v_nomip > 0.5 ? textureLod(u_pbrTex, v_uvl, 0.0) : texture(u_pbrTex, v_uvl);
+    float metal = pbr.r;
+    float emit = pbr.g;
+    float rough = pbr.b;
+    vec3 N = normalize(cross(dFdx(v_pos), dFdy(v_pos)));
+    if (dot(N, -v_pos) < 0.0) N = -N;
+
+    vec3 sunD = normalize(u_rtChunk.yzw + vec3(0.0001, 0.001, 0.0));
+    vec3 V = normalize(-v_pos);
+
+    bool isWater = v_anim > 0.5 && t.a < 0.95 && rough < 0.12;
+    if (isWater) {
+      float w1 = sin(v_pos.x * 2.6 + u_time * 1.9 + v_pos.z * 0.7) * 0.055;
+      float w2 = cos(v_pos.z * 2.9 - u_time * 1.6 + v_pos.x * 0.5) * 0.055;
+      N = normalize(N + vec3(w1, 0.0, w2));
+    } else {
+      float h = pbr.a;
+      float hx = textureLod(u_pbrTex, vec3(v_uvl.xy + vec2(1.0 / 16.0, 0.0), v_uvl.z), 0.0).a - h;
+      float hy = textureLod(u_pbrTex, vec3(v_uvl.xy + vec2(0.0, 1.0 / 16.0), v_uvl.z), 0.0).a - h;
+      vec3 bump = normalize(vec3(-hx * 1.15, -hy * 1.15, 1.0));
+      vec3 dpx = dFdx(v_pos), dpy = dFdy(v_pos);
+      vec2 duvx = dFdx(v_uvl.xy), duvy = dFdy(v_uvl.xy);
+      float det = duvx.x * duvy.y - duvx.y * duvy.x;
+      if (abs(det) > 1e-7) {
+        vec3 T = normalize((dpx * duvy.y - dpy * duvx.y) / det);
+        vec3 B = normalize((-dpx * duvy.x + dpy * duvx.x) / det);
+        N = normalize(T * bump.x + B * bump.y + N * bump.z);
+      }
+    }
+
+    float sunVis = clamp(u_rtChunk.yzw.y * 2.2, 0.0, 1.0) * u_sun;
+    float NdotL = max(0.0, dot(N, sunD));
+    float shadowMask = clamp(l.x * l.x, 0.0, 1.0) * NdotL * sunVis;
+    // Directional sunlight + cool shadowed ambient contrast
+    vec3 directTint = mix(vec3(0.76, 0.84, 1.02), vec3(1.26, 1.16, 0.96), shadowMask);
+    // Foliage subsurface scatter in direct sun
+    if (v_ao.g > v_ao.r * 1.08 && t.a > 0.99) {
+      float backLit = pow(max(0.0, dot(V, -sunD)), 2.5) * sunVis * l.x;
+      albedo += t.rgb * vec3(0.45, 0.72, 0.20) * backLit * 0.45;
+    }
+    albedo *= directTint;
+
+    // Specular + Fresnel
+    float smoothK = clamp(1.0 - rough, 0.0, 1.0);
+    vec3 H = normalize(sunD + V);
+    float specPow = mix(14.0, 96.0, smoothK * smoothK);
+    float spec = pow(max(0.0, dot(N, H)), specPow) * smoothK * shadowMask;
+    vec3 F0 = mix(vec3(0.04), t.rgb, metal);
+    float fres = pow(1.0 - max(0.0, dot(N, V)), 4.0);
+    vec3 envRefl = mix(u_fogColor * 0.85, vec3(0.55, 0.75, 1.0) * (0.25 + 0.75 * u_sun), clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
+    albedo += (F0 + (1.0 - F0) * fres) * envRefl * (isWater ? 0.85 : smoothK * 0.35 * l.x) + mix(vec3(1.0, 0.94, 0.82), t.rgb, metal) * spec * (0.45 + metal * 0.65);
+
+    // Emissive glow (lava, glowstone, lanterns, torches)
+    albedo += t.rgb * emit * (0.85 + u_rtChunk.x * 0.16);
+  }
+
+  vec3 c = mix(albedo, u_overlay.rgb, u_overlay.a);
   float f = clamp((v_dist - u_fog.x) / (u_fog.y - u_fog.x), 0.0, 1.0);
   vec3 col = mix(c, u_fogColor, f);
   // Color correction (exposure, contrast, saturation, warmth)
@@ -90,7 +155,8 @@ void main() {
   col = mix(vec3(luma), col, u_colorCorrect.z);
   col.r += u_colorCorrect.w * 0.18;
   col.b -= u_colorCorrect.w * 0.18;
-  o = vec4(clamp(col, 0.0, 1.0), t.a * u_alpha);
+  float maxOut = u_rtChunk.x > 0.5 ? 4.0 : 1.0;
+  o = vec4(clamp(col, 0.0, maxOut), t.a * u_alpha);
 }`;
 const MODEL_VS = `#version 300 es
 layout(location=0) in vec3 a_pos;
@@ -244,6 +310,9 @@ export class Renderer {
     canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.pipeline.onContextLost(); });
     canvas.addEventListener('webglcontextrestored', () => this.pipeline.onContextRestored());
     this.proj = m4.create(); this.view = m4.create(); this.vp = m4.create(); this.inv = m4.create();
+    this.prevVp = m4.create(); this.invProj = m4.create(); this.reproj = m4.create(); this.deltaMat = m4.create();
+    this._prevCam = { x: 0, y: 0, z: 0, valid: false };
+    this.rtSun = new Float32Array([0.5, 0.5, -1, 0]);
     this.skyVp = m4.create(); this.skyInv = m4.create();
     this.tmp = m4.create(); this.tmp2 = m4.create();
     this.frustum = new Frustum();
@@ -276,8 +345,8 @@ export class Renderer {
   }
 
   // Shaders option from the settings screen: tier = off|low|medium|high, preset = vanilla|cinematic.
-  setShaderSettings(tier, preset) {
-    this.pipeline.setSettings(tier, preset);
+  setShaderSettings(tier, preset, rtTier = 'off', upscaler = 'off') {
+    this.pipeline.setSettings(tier, preset, rtTier, upscaler);
   }
   // Runs the post chain and shows the frame. Does nothing when the pipeline is inactive.
   endScene() {
@@ -317,6 +386,14 @@ export class Renderer {
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAX_LEVEL, 4);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.REPEAT);
+    const pbrData = buildPbrArrayData();
+    this.pbrTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.pbrTex);
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 16, 16, TEX.length, 0, gl.RGBA, gl.UNSIGNED_BYTE, pbrData);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.REPEAT);
     this.whiteTex = this.texture2D(new Uint8Array([255, 255, 255, 255]), 1, 1);
@@ -587,6 +664,11 @@ export class Renderer {
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.blockTex);
     gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 16, 16, TEX.length, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
     gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    if (this.pbrTex) {
+      const pbrData = buildPbrArrayData();
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.pbrTex);
+      gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 16, 16, TEX.length, 0, gl.RGBA, gl.UNSIGNED_BYTE, pbrData);
+    }
     this.flatMeshes.clear();
     this._buildItemAtlas();
   }
@@ -792,6 +874,27 @@ export class Renderer {
     m4.invert(this.inv, this.vp);
     this.frustum.set(this.vp);
 
+    m4.invert(this.invProj, this.proj);
+    if (this._prevCam.valid) {
+      m4.identity(this.deltaMat);
+      m4.translate(this.deltaMat, this.deltaMat, cam.x - this._prevCam.x, cam.y - this._prevCam.y, cam.z - this._prevCam.z);
+      m4.mul(this.tmp, this.deltaMat, this.inv);
+      m4.mul(this.reproj, this.prevVp, this.tmp);
+    } else {
+      m4.identity(this.reproj);
+    }
+    this.prevVp.set(this.vp);
+    this._prevCam.x = cam.x; this._prevCam.y = cam.y; this._prevCam.z = cam.z; this._prevCam.valid = true;
+    const sx = this.sunDir[0] * 100, sy = this.sunDir[1] * 100, sz = this.sunDir[2] * 100;
+    const cw = this.vp[3] * sx + this.vp[7] * sy + this.vp[11] * sz + this.vp[15];
+    const scx = this.vp[0] * sx + this.vp[4] * sy + this.vp[8] * sz + this.vp[12];
+    const scy = this.vp[1] * sx + this.vp[5] * sy + this.vp[9] * sz + this.vp[13];
+    const invW = 1 / Math.max(0.001, Math.abs(cw));
+    this.rtSun[0] = (scx * invW) * 0.5 + 0.5;
+    this.rtSun[1] = (scy * invW) * 0.5 + 0.5;
+    this.rtSun[2] = cw > 0.001 ? 1 : -1;
+    this.rtSun[3] = this._hideCelestial ? 0 : clamp(this.sunDir[1] * 1.4 + 0.25, 0, 1);
+
     const t = env.time;
     this.frames = [Math.floor(t / 2.5) % ANIM_FRAMES, Math.floor(t / 6) % ANIM_FRAMES, Math.floor(t / 1.2) % ANIM_FRAMES];
     if (piped) this.pipeline.bindScene();
@@ -852,7 +955,18 @@ export class Renderer {
   _chunkUniforms() {
     const gl = this.gl, p = this.chunkProg;
     gl.useProgram(p.p);
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.blockTex);
+    gl.uniform1i(p.u.u_tex, 0);
+    if (this.pbrTex && p.u.u_pbrTex) {
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.pbrTex);
+      gl.uniform1i(p.u.u_pbrTex, 3);
+      gl.activeTexture(gl.TEXTURE0);
+    }
+    const rtLvl = ['off', 'lite', 'low', 'medium', 'high', 'ultra', 'extreme'].indexOf(this.pipeline.rtTier);
+    if (p.u.u_rtChunk) gl.uniform4f(p.u.u_rtChunk, Math.max(0, rtLvl), this.sunDir[0], this.sunDir[1], this.sunDir[2]);
+    if (p.u.u_time) gl.uniform1f(p.u.u_time, this.env ? this.env.time : 0);
     gl.uniformMatrix4fv(p.u.u_vp, false, this.vp);
     gl.uniform3fv(p.u.u_frames, this.frames);
     gl.uniform1f(p.u.u_sun, this.sun);

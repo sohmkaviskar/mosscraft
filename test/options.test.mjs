@@ -32,6 +32,7 @@ test('valid values are kept', () => {
     showHand: false, hurtTilt: false, crosshair: 3, colorExposure: 1.2, colorContrast: 1.1, colorSaturation: 1.3, colorWarmth: 0.1,
     modBetterBooks: false, modSeasons: false, modWeather: false,
     modSounds: false, modPhotoMode: false, photoDefaultScale: 2, photoGuide: 'thirds',
+    rtTier: 'high', upscaler: 'quality',
   };
   assert.deepEqual(sanitizeOptions(s), s);
 });

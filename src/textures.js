@@ -1396,6 +1396,59 @@ export function buildArrayData() {
   return out;
 }
 
+// Procedural MER + Height PBR array (NVIDIA Minecraft RTX channel layout):
+//   R = Metalness, G = Emissive, B = Roughness, A = Height (from luminance)
+export function buildPbrArrayData() {
+  const stride = S * S * 4;
+  const out = new Uint8Array(TEX.length * stride);
+  for (let layer = 0; layer < TEX.length; layer++) {
+    const name = TEX[layer] || '';
+    const src = getTex(name).d;
+    const off = layer * stride;
+
+    let metal = 0, rough = 185, emitMode = 0;
+    if (/water/.test(name)) { rough = 12; }
+    else if (/ice|glass/.test(name)) { rough = 22; }
+    else if (/(iron|gold|copper|steel|bronze|titanium|aluminum|chromium|tin|lead|silver|platinum)_block|anvil|cauldron|hopper|rail|iron_bars|iron_door|chain/.test(name)) {
+      metal = 215; rough = 52;
+    } else if (/diamond|emerald|ruby|sapphire|amethyst|quartz_block|lapis_block|polished|obsidian|glazed/.test(name)) {
+      metal = 24; rough = 42;
+    } else if (/ore_/.test(name)) {
+      metal = 110; rough = 120;
+    } else if (/dirt|sand|gravel|wool|leaves|grass|foliage|hay|clay|snow/.test(name)) {
+      rough = 225;
+    } else if (/log|planks|wood|bark|stone|cobble|brick|deepslate/.test(name)) {
+      rough = 168;
+    }
+
+    if (/glowstone|sea_lantern|lantern|lava|fire|torch|redstone_lamp_on|lit_furnace|jack_o_lantern|beacon|end_rod|shroomlight|magma|crying_obsidian/.test(name)) {
+      emitMode = /lava|glowstone|sea_lantern|beacon|end_rod|shroomlight/.test(name) ? 2 : 1;
+    }
+
+    for (let i = 0; i < stride; i += 4) {
+      const r = src[i], g = src[i + 1], b = src[i + 2], a = src[i + 3];
+      const lum = (r * 77 + g * 150 + b * 29) >> 8;
+      let pxMetal = metal;
+      let pxRough = rough;
+      if (/ore_/.test(name)) {
+        const sat = Math.max(r, g, b) - Math.min(r, g, b);
+        if (sat < 18 && lum < 170) { pxMetal = 0; pxRough = 180; }
+      }
+      let pxEmit = 0;
+      if (emitMode === 2) {
+        pxEmit = a > 10 ? Math.min(255, Math.max(90, lum + 50)) : 0;
+      } else if (emitMode === 1) {
+        pxEmit = a > 10 && lum > 110 ? Math.min(255, (lum - 90) * 2) : 0;
+      }
+      out[off + i] = pxMetal;
+      out[off + i + 1] = pxEmit;
+      out[off + i + 2] = pxRough;
+      out[off + i + 3] = lum;
+    }
+  }
+  return out;
+}
+
 // Built-in example mod textures (mod_ruby_*)
 T('mod_ruby_ruby', (im) => {
   im.each(() => 0x00000000);
