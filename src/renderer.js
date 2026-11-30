@@ -7,6 +7,34 @@ import { items, I } from './items.js';
 import { mulberry32, Perlin } from './noise.js';
 import { ShaderPipeline } from './gfx/pipeline.js';
 
+const SHADOW_VS = `#version 300 es
+layout(location=0) in vec3 a_pos;
+layout(location=1) in float a_layer;
+layout(location=2) in vec2 a_uv;
+layout(location=5) in float a_flags;
+uniform mat4 u_vp;
+uniform vec3 u_offset;
+uniform vec3 u_frames;
+out vec3 v_uvl;
+out float v_nomip;
+void main() {
+  vec3 p = a_pos / 256.0 - 1.0 + u_offset;
+  gl_Position = u_vp * vec4(p, 1.0);
+  float anim = mod(a_flags, 4.0);
+  float layer = a_layer + (anim > 2.5 ? u_frames.z : anim > 1.5 ? u_frames.y : anim > 0.5 ? u_frames.x : 0.0);
+  v_nomip = mod(floor(a_flags / 4.0), 2.0);
+  v_uvl = vec3(a_uv / 128.0, layer);
+}`;
+const SHADOW_FS = `#version 300 es
+precision highp float;
+precision highp sampler2DArray;
+uniform sampler2DArray u_tex;
+in vec3 v_uvl;
+in float v_nomip;
+void main() {
+  vec4 t = v_nomip > 0.5 ? textureLod(u_tex, v_uvl, 0.0) : texture(u_tex, v_uvl);
+  if (t.a < 0.5) discard;
+}`;
 const CHUNK_VS = `#version 300 es
 layout(location=0) in vec3 a_pos;
 layout(location=1) in float a_layer;
@@ -44,6 +72,9 @@ precision highp float;
 precision highp sampler2DArray;
 uniform sampler2DArray u_tex;
 uniform sampler2DArray u_pbrTex;
+uniform sampler2D u_shadowTex;
+uniform mat4 u_shadowVp;
+uniform mat4 u_view;
 uniform float u_sun;
 uniform float u_gamma;
 uniform float u_heldLight;
@@ -63,7 +94,8 @@ in vec3 v_pos;
 in float v_dist;
 in float v_nomip;
 in float v_anim;
-out vec4 o;
+layout(location=0) out vec4 o;
+layout(location=1) out vec4 o_gbuf;
 vec3 lightColor(float sky, float blk) {
   float s = sky / (4.0 - 3.0 * sky);
   float b = blk / (4.0 - 3.0 * blk);
@@ -77,6 +109,22 @@ vec3 lightColor(float sky, float blk) {
   c = mix(c, 1.0 - inv * inv * inv * inv, u_gamma);
   return clamp(c * 0.96 + 0.03, 0.0, 1.0);
 }
+float sampleShadow(vec3 pos, vec3 geoN, vec3 lightDir) {
+  vec4 sp = u_shadowVp * vec4(pos, 1.0);
+  vec3 sc = sp.xyz / max(1e-4, sp.w) * 0.5 + 0.5;
+  float edge = max(max(abs(sc.x - 0.5), abs(sc.y - 0.5)), abs(sc.z - 0.5));
+  if (edge >= 0.495) return 1.0;
+  float fade = 1.0 - smoothstep(0.41, 0.495, edge);
+  float bias = 0.0014 + 0.0022 * (1.0 - max(0.0, dot(geoN, lightDir)));
+  vec2 texel = vec2(1.0) / vec2(textureSize(u_shadowTex, 0));
+  float vis = 0.0;
+  vis += (sc.z - bias <= texture(u_shadowTex, sc.xy).r) ? 1.0 : 0.0;
+  vis += (sc.z - bias <= texture(u_shadowTex, sc.xy + vec2(texel.x, 0.0)).r) ? 1.0 : 0.0;
+  vis += (sc.z - bias <= texture(u_shadowTex, sc.xy - vec2(texel.x, 0.0)).r) ? 1.0 : 0.0;
+  vis += (sc.z - bias <= texture(u_shadowTex, sc.xy + vec2(0.0, texel.y)).r) ? 1.0 : 0.0;
+  vis += (sc.z - bias <= texture(u_shadowTex, sc.xy - vec2(0.0, texel.y)).r) ? 1.0 : 0.0;
+  return mix(1.0, vis * 0.2, fade);
+}
 void main() {
   vec4 t = v_nomip > 0.5 ? textureLod(u_tex, v_uvl, 0.0) : texture(u_tex, v_uvl);
   if (t.a < u_alphaTest) discard;
@@ -85,69 +133,99 @@ void main() {
     float d = length(v_pos);
     l.y = max(l.y, max(0.0, u_heldLight - d / 15.0));
   }
-  vec3 lit = v_ao * lightColor(l.x, l.y);
-  vec3 albedo = t.rgb * lit;
+  vec3 albedo;
+  float outAlpha = t.a * u_alpha;
+  vec4 gbufOut = vec4(0.0, 0.0, 1.0, 1.0);
+  vec3 fogTarget = u_fogColor;
 
   if (u_rtChunk.x > 0.5 && u_lightOverride.x < 0.0) {
     vec4 pbr = v_nomip > 0.5 ? textureLod(u_pbrTex, v_uvl, 0.0) : texture(u_pbrTex, v_uvl);
     float metal = pbr.r;
     float emit = pbr.g;
     float rough = pbr.b;
-    vec3 N = normalize(cross(dFdx(v_pos), dFdy(v_pos)));
-    if (dot(N, -v_pos) < 0.0) N = -N;
-
-    vec3 sunD = normalize(u_rtChunk.yzw + vec3(0.0001, 0.001, 0.0));
-    vec3 V = normalize(-v_pos);
+    vec3 geoN = normalize(cross(dFdx(v_pos), dFdy(v_pos)));
+    if (dot(geoN, -v_pos) < 0.0) geoN = -geoN;
+    vec3 N = geoN;
 
     bool isWater = v_anim > 0.5 && t.a < 0.95 && rough < 0.12;
     if (isWater) {
-      float w1 = sin(v_pos.x * 2.6 + u_time * 1.9 + v_pos.z * 0.7) * 0.055;
-      float w2 = cos(v_pos.z * 2.9 - u_time * 1.6 + v_pos.x * 0.5) * 0.055;
-      N = normalize(N + vec3(w1, 0.0, w2));
+      float w1 = sin(v_pos.x * 2.4 + u_time * 1.8 + v_pos.z * 0.7) * 0.032
+               + sin(v_pos.z * 5.2 - u_time * 2.3) * 0.014;
+      float w2 = cos(v_pos.z * 2.7 - u_time * 1.5 + v_pos.x * 0.6) * 0.032
+               + cos(v_pos.x * 5.0 + u_time * 2.1) * 0.014;
+      N = normalize(geoN + vec3(w1, 0.0, w2));
     } else {
       float h = pbr.a;
       float hx = textureLod(u_pbrTex, vec3(v_uvl.xy + vec2(1.0 / 16.0, 0.0), v_uvl.z), 0.0).a - h;
       float hy = textureLod(u_pbrTex, vec3(v_uvl.xy + vec2(0.0, 1.0 / 16.0), v_uvl.z), 0.0).a - h;
-      vec3 bump = normalize(vec3(-hx * 1.15, -hy * 1.15, 1.0));
+      vec3 bump = normalize(vec3(-hx * 1.35, -hy * 1.35, 1.0));
       vec3 dpx = dFdx(v_pos), dpy = dFdy(v_pos);
       vec2 duvx = dFdx(v_uvl.xy), duvy = dFdy(v_uvl.xy);
       float det = duvx.x * duvy.y - duvx.y * duvy.x;
       if (abs(det) > 1e-7) {
         vec3 T = normalize((dpx * duvy.y - dpy * duvx.y) / det);
         vec3 B = normalize((-dpx * duvy.x + dpy * duvx.x) / det);
-        N = normalize(T * bump.x + B * bump.y + N * bump.z);
+        N = normalize(T * bump.x + B * bump.y + geoN * bump.z);
       }
     }
 
-    float sunVis = clamp(u_rtChunk.yzw.y * 2.2, 0.0, 1.0) * u_sun;
-    float NdotL = max(0.0, dot(N, sunD));
-    float shadowMask = clamp(l.x * l.x, 0.0, 1.0) * NdotL * sunVis;
-    // Directional sunlight + cool shadowed ambient contrast
-    vec3 directTint = mix(vec3(0.76, 0.84, 1.02), vec3(1.26, 1.16, 0.96), shadowMask);
-    // Foliage subsurface scatter in direct sun
-    if (v_ao.g > v_ao.r * 1.08 && t.a > 0.99) {
-      float backLit = pow(max(0.0, dot(V, -sunD)), 2.5) * sunVis * l.x;
-      albedo += t.rgb * vec3(0.45, 0.72, 0.20) * backLit * 0.45;
-    }
-    albedo *= directTint;
+    vec3 sunBase = vec3(u_rtChunk.y, max(0.24, u_rtChunk.z), 0.34);
+    vec3 sunD = normalize(u_rtChunk.z > 0.05 ? sunBase : vec3(-u_rtChunk.y, 0.45, 0.34));
+    vec3 V = normalize(-v_pos);
+    float sunVis = clamp(u_rtChunk.z * 2.6, 0.0, 1.0) * u_sun;
+    float sunLow = clamp(1.0 - abs(u_rtChunk.z) * 2.2, 0.0, 1.0) * u_sun;
 
-    // Specular + Fresnel
+    float sh = sampleShadow(v_pos, geoN, sunD);
+    float NdotL = max(0.0, dot(N, sunD));
+    float directFactor = sh * NdotL * clamp(l.x * 1.25, 0.08, 1.0) * (u_rtChunk.z > 0.05 ? sunVis : 0.14);
+
+    vec3 sunTint = mix(vec3(1.18, 1.04, 0.88), vec3(1.48, 0.74, 0.34), sunLow * 0.75);
+    vec3 skyTint = mix(vec3(0.04, 0.07, 0.16), vec3(0.26, 0.38, 0.62), clamp(u_sun, 0.0, 1.0));
+    vec3 blockCol = vec3(2.55, 0.92, 0.28) * (pow(l.y, 1.5) * 1.85);
+
+    vec3 directLum = sunTint * (directFactor * 2.05);
+    vec3 ambLum = skyTint * (0.24 + 0.68 * l.x * l.x);
+    vec3 totalLit = v_ao * (directLum + ambLum + blockCol);
+
+    vec3 surfTex = isWater ? mix(t.rgb, vec3(0.05, 0.23, 0.32), 0.58) : t.rgb;
+    albedo = surfTex * totalLit;
+
+    // Foliage subsurface transmission
+    if (v_ao.g > v_ao.r * 1.08 && t.a > 0.99) {
+      float backLit = pow(max(0.0, dot(V, -sunD)), 2.5) * sunVis * l.x * sh;
+      albedo += t.rgb * vec3(0.45, 0.85, 0.18) * backLit * 0.55;
+    }
+
+    // Specular + Fresnel + Emissives
     float smoothK = clamp(1.0 - rough, 0.0, 1.0);
     vec3 H = normalize(sunD + V);
-    float specPow = mix(14.0, 96.0, smoothK * smoothK);
-    float spec = pow(max(0.0, dot(N, H)), specPow) * smoothK * shadowMask;
+    float specPow = mix(16.0, 160.0, smoothK * smoothK);
+    float spec = pow(max(0.0, dot(N, H)), specPow) * smoothK * directFactor;
     vec3 F0 = mix(vec3(0.04), t.rgb, metal);
     float fres = pow(1.0 - max(0.0, dot(N, V)), 4.0);
-    vec3 envRefl = mix(u_fogColor * 0.85, vec3(0.55, 0.75, 1.0) * (0.25 + 0.75 * u_sun), clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
-    albedo += (F0 + (1.0 - F0) * fres) * envRefl * (isWater ? 0.85 : smoothK * 0.35 * l.x) + mix(vec3(1.0, 0.94, 0.82), t.rgb, metal) * spec * (0.45 + metal * 0.65);
+    vec3 envRefl = mix(u_fogColor * 0.9, vec3(0.55, 0.78, 1.0) * (0.18 + 0.82 * u_sun), clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
+    albedo += (F0 + (1.0 - F0) * fres) * envRefl * (isWater ? 0.65 : smoothK * 0.38 * l.x)
+            + mix(sunTint, t.rgb, metal) * spec * (isWater ? 1.8 : 0.6 + metal * 0.8);
+    albedo += t.rgb * emit * (1.45 + u_rtChunk.x * 0.25);
 
-    // Emissive glow (lava, glowstone, lanterns, torches)
-    albedo += t.rgb * emit * (0.85 + u_rtChunk.x * 0.16);
+    if (isWater) {
+      outAlpha = clamp(mix(0.46, 0.88, fres), 0.38, 0.92) * u_alpha;
+    }
+
+    // Warm Mie sun scattering into distant horizon fog
+    float mie = pow(max(0.0, dot(-V, sunD)), 4.0) * sunVis;
+    fogTarget = mix(u_fogColor, vec3(1.22, 0.76, 0.44), clamp(mie * (0.45 + sunLow * 0.45), 0.0, 0.72));
+
+    vec3 viewN = normalize(mat3(u_view) * N);
+    gbufOut = vec4(viewN, isWater ? -0.96 : smoothK);
+  } else {
+    vec3 lit = v_ao * lightColor(l.x, l.y);
+    albedo = t.rgb * lit;
   }
 
   vec3 c = mix(albedo, u_overlay.rgb, u_overlay.a);
   float f = clamp((v_dist - u_fog.x) / (u_fog.y - u_fog.x), 0.0, 1.0);
-  vec3 col = mix(c, u_fogColor, f);
+  vec3 col = mix(c, fogTarget, f);
   // Color correction (exposure, contrast, saturation, warmth)
   col *= u_colorCorrect.x;
   col = (col - 0.5) * u_colorCorrect.y + 0.5;
@@ -156,7 +234,8 @@ void main() {
   col.r += u_colorCorrect.w * 0.18;
   col.b -= u_colorCorrect.w * 0.18;
   float maxOut = u_rtChunk.x > 0.5 ? 4.0 : 1.0;
-  o = vec4(clamp(col, 0.0, maxOut), t.a * u_alpha);
+  o = vec4(clamp(col, 0.0, maxOut), outAlpha);
+  o_gbuf = gbufOut;
 }`;
 const MODEL_VS = `#version 300 es
 layout(location=0) in vec3 a_pos;
@@ -301,15 +380,21 @@ export class Renderer {
     if (!gl) throw new Error('WebGL2 is not supported by this browser');
     this.gl = gl;
     this.chunkProg = this._program(CHUNK_VS, CHUNK_FS);
+    this.shadowProg = this._program(SHADOW_VS, SHADOW_FS);
     this.modelProg = this._program(MODEL_VS, MODEL_FS);
     this.skyProg = this._program(SKY_VS, SKY_FS);
     this.partProg = this._program(PART_VS, PART_FS);
     // Optional shader pipeline (Low/Medium/High). While it is inactive everything below draws exactly
     // as before; see src/gfx/pipeline.js.
     this.pipeline = new ShaderPipeline(this);
-    canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.pipeline.onContextLost(); });
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.shadowFbo = null; this.shadowTex = null; this.shadowSize = 0;
+      this.pipeline.onContextLost();
+    });
     canvas.addEventListener('webglcontextrestored', () => this.pipeline.onContextRestored());
     this.proj = m4.create(); this.view = m4.create(); this.vp = m4.create(); this.inv = m4.create();
+    this.shadowVp = m4.create(); this.shadowFbo = null; this.shadowTex = null; this.shadowSize = 0;
     this.prevVp = m4.create(); this.invProj = m4.create(); this.reproj = m4.create(); this.deltaMat = m4.create();
     this._prevCam = { x: 0, y: 0, z: 0, valid: false };
     this.rtSun = new Float32Array([0.5, 0.5, -1, 0]);
@@ -967,6 +1052,14 @@ export class Renderer {
     const rtLvl = ['off', 'lite', 'low', 'medium', 'high', 'ultra', 'extreme'].indexOf(this.pipeline.rtTier);
     if (p.u.u_rtChunk) gl.uniform4f(p.u.u_rtChunk, Math.max(0, rtLvl), this.sunDir[0], this.sunDir[1], this.sunDir[2]);
     if (p.u.u_time) gl.uniform1f(p.u.u_time, this.env ? this.env.time : 0);
+    if (p.u.u_view) gl.uniformMatrix4fv(p.u.u_view, false, this.view);
+    if (p.u.u_shadowVp) gl.uniformMatrix4fv(p.u.u_shadowVp, false, this.shadowVp);
+    if (p.u.u_shadowTex) {
+      gl.activeTexture(gl.TEXTURE4);
+      gl.bindTexture(gl.TEXTURE_2D, this.shadowTex || this.whiteTex);
+      gl.uniform1i(p.u.u_shadowTex, 4);
+      gl.activeTexture(gl.TEXTURE0);
+    }
     gl.uniformMatrix4fv(p.u.u_vp, false, this.vp);
     gl.uniform3fv(p.u.u_frames, this.frames);
     gl.uniform1f(p.u.u_sun, this.sun);
@@ -989,8 +1082,120 @@ export class Renderer {
     return p;
   }
 
+  _ensureShadowMap(size) {
+    if (this.shadowTex && this.shadowSize === size) return true;
+    const gl = this.gl;
+    if (this.shadowFbo) gl.deleteFramebuffer(this.shadowFbo);
+    if (this.shadowTex) gl.deleteTexture(this.shadowTex);
+    this.shadowSize = size;
+    this.shadowTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.shadowTex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, size, size);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.shadowFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.shadowTex, 0);
+    gl.drawBuffers([gl.NONE]);
+    gl.readBuffer(gl.NONE);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    if (!ok) {
+      gl.deleteFramebuffer(this.shadowFbo);
+      gl.deleteTexture(this.shadowTex);
+      this.shadowFbo = null; this.shadowTex = null; this.shadowSize = 0;
+    }
+    return ok;
+  }
+
+  _renderShadowMap(world, cam, rtLvl) {
+    const size = rtLvl >= 4 ? 2048 : rtLvl >= 2 ? 1024 : 512;
+    if (!this._ensureShadowMap(size)) return;
+    const gl = this.gl;
+    const day = this.sunDir[1] > 0.05;
+    let lx = day ? this.sunDir[0] : -this.sunDir[0];
+    let ly = day ? Math.max(0.24, this.sunDir[1]) : 0.45;
+    let lz = 0.34;
+    const ll = Math.hypot(lx, ly, lz) || 1;
+    lx /= ll; ly /= ll; lz /= ll;
+
+    // Right = normalize(cross(up, L)), Up = cross(L, Right)
+    const ux = Math.abs(ly) > 0.98 ? 1 : 0, uy = Math.abs(ly) > 0.98 ? 0 : 1;
+    let rx = -(uy * lz), ry = ux * lz, rz = -(ux * ly);
+    if (ux === 0) { rx = lz; ry = 0; rz = -lx; }
+    else { rx = 0; ry = -lz; rz = ly; }
+    const rl = Math.hypot(rx, ry, rz) || 1;
+    rx /= rl; ry /= rl; rz /= rl;
+    const uux = ry * lz - rz * ly, uuy = rz * lx - rx * lz, uuz = rx * ly - ry * lx;
+
+    const radius = rtLvl >= 4 ? 64 : 44;
+    const texel = (radius * 2) / size;
+    const cx = cam.x * rx + cam.y * ry + cam.z * rz;
+    const cy = cam.x * uux + cam.y * uuy + cam.z * uuz;
+    const tx = Math.round(cx / texel) * texel - cx;
+    const ty = Math.round(cy / texel) * texel - cy;
+    const invR = 1 / radius, invZ = -1 / 110;
+    const m = this.shadowVp;
+    m[0] = rx * invR; m[4] = ry * invR; m[8]  = rz * invR; m[12] = tx * invR;
+    m[1] = uux * invR; m[5] = uuy * invR; m[9]  = uuz * invR; m[13] = ty * invR;
+    m[2] = lx * invZ; m[6] = ly * invZ; m[10] = lz * invZ; m[14] = 0;
+    m[3] = 0;         m[7] = 0;         m[11] = 0;         m[15] = 1;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowFbo);
+    gl.viewport(0, 0, size, size);
+    gl.colorMask(false, false, false, false);
+    gl.depthMask(true);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.CULL_FACE);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(2.0, 4.0);
+
+    const sp = this.shadowProg;
+    gl.useProgram(sp.p);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.blockTex);
+    gl.uniform1i(sp.u.u_tex, 0);
+    gl.uniformMatrix4fv(sp.u.u_vp, false, this.shadowVp);
+    gl.uniform3fv(sp.u.u_frames, this.frames);
+
+    const maxR2 = (radius + 20) * (radius + 20);
+    for (const c of world.chunks.values()) {
+      const mesh = c.mesh && c.mesh.opaque;
+      if (!mesh || !mesh.quads) continue;
+      const dx = c.cx * 16 + 8 - cam.x, dz = c.cz * 16 + 8 - cam.z;
+      if (dx * dx + dz * dz > maxR2) continue;
+      gl.uniform3f(sp.u.u_offset, c.cx * 16 - cam.x, -cam.y, c.cz * 16 - cam.z);
+      gl.bindVertexArray(mesh.vao);
+      gl.drawElements(gl.TRIANGLES, mesh.quads * 6, gl.UNSIGNED_INT, 0);
+    }
+
+    gl.bindVertexArray(null);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.colorMask(true, true, true, true);
+    const s = this.pipeline.targets.scene;
+    if (s) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, s.fbo);
+      gl.viewport(0, 0, s.width, s.height);
+    } else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    }
+  }
+
   drawTerrain(pass) {
     const gl = this.gl, world = this.env.world, cam = this.cam;
+    const rtActive = this.pipeline.rtActive;
+    if (pass === 0 && rtActive) {
+      const rtLvl = ['off', 'lite', 'low', 'medium', 'high', 'ultra', 'extreme'].indexOf(this.pipeline.rtTier);
+      this._renderShadowMap(world, cam, Math.max(1, rtLvl));
+    }
+    if (rtActive) {
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    }
     const p = this._chunkUniforms();
     if (pass === 0) {
       gl.disable(gl.BLEND);
@@ -1023,7 +1228,8 @@ export class Renderer {
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       if (this.env && this.env.underwater) gl.disable(gl.CULL_FACE);
       else gl.enable(gl.CULL_FACE);
-      gl.depthMask(false);
+      // When RT/SSR is active, write water surface depth & G-buffer normals so traceSSR reflects off water
+      gl.depthMask(rtActive);
       gl.uniform1f(p.u.u_alphaTest, 0.02);
       for (let i = this.visible.length - 1; i >= 0; i--) {
         const c = this.visible[i], m = c.mesh && c.mesh.trans;
@@ -1037,6 +1243,9 @@ export class Renderer {
       gl.enable(gl.CULL_FACE);
     }
     gl.bindVertexArray(null);
+    if (rtActive) {
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    }
   }
 
   // ---- models -----------------------------------------------------------------------------

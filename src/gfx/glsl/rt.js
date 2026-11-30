@@ -1,4 +1,4 @@
-// Screen-Space Ray Tracing Pass (SSR + SSGI + Variance-Guided Temporal Reprojection).
+// Screen-Space Ray Tracing Pass (SSR + SSGI + Variance-Guided Temporal Reprojection + G-Buffer).
 // Inspired by:
 //   - 0beqz/realism-effects (SSGI + variance-guided temporal reprojection)
 //   - Domenicobrz/WebGL2-Screen-space-reflections (view-space projection marching + binary search)
@@ -9,6 +9,7 @@ precision highp float;
 
 uniform sampler2D u_scene;
 uniform sampler2D u_depth;
+uniform sampler2D u_gbuf;     // xyz = view-space normal, w = (<0: water mirror, >=0: smoothness 1-roughness)
 #ifdef SHADER_RT_TEMPORAL
 uniform sampler2D u_prevFrame;
 uniform mat4 u_reproj;      // prevVp * deltaCamTrans * invVp
@@ -51,14 +52,21 @@ vec2 projectViewToUV(vec3 vPos, out float ndcZ) {
 }
 
 #ifdef SHADER_RT_SSR
-vec4 traceSSR(vec2 uv, vec3 vPos, vec3 vNorm, float noise) {
+vec4 traceSSR(vec2 uv, vec3 vPos, vec3 vNorm, float gMask, float noise) {
+  bool isWater = gMask < -0.1;
+  float smoothness = isWater ? 0.98 : clamp(gMask, 0.0, 1.0);
+  if (!isWater && smoothness < 0.42) return vec4(0.0);
+
   vec3 V = normalize(vPos);
   vec3 R = reflect(V, vNorm);
-  float fresnel = pow(clamp(1.0 - max(0.0, dot(-V, vNorm)), 0.0, 1.0), 2.5);
-  if (fresnel < 0.04 || R.z > 0.35) return vec4(0.0);
+  float ndotv = clamp(dot(-V, vNorm), 0.0, 1.0);
+  float fresnel = isWater
+    ? (0.14 + 0.86 * pow(1.0 - ndotv, 3.2))
+    : (0.04 + 0.72 * pow(1.0 - ndotv, 3.0)) * smoothstep(0.40, 0.95, smoothness);
+  if (fresnel < 0.03 || R.z > 0.45) return vec4(0.0);
 
-  float stepLen = max(0.18, (-vPos.z) * 0.045);
-  vec3 ray = vPos + R * (stepLen * (0.4 + noise * 0.6));
+  float stepLen = max(isWater ? 0.14 : 0.18, (-vPos.z) * 0.042);
+  vec3 ray = vPos + vNorm * 0.03 + R * (stepLen * (0.35 + noise * 0.55));
   int maxSteps = SHADER_RT_STEPS;
   vec2 hitUv = vec2(0.0);
   bool hit = false;
@@ -72,16 +80,16 @@ vec4 traceSSR(vec2 uv, vec3 vPos, vec3 vNorm, float noise) {
     float sceneD = texture(u_depth, ruv).r;
     if (sceneD < 0.9999) {
       vec3 sceneV = reconstructViewPos(ruv, sceneD);
-      float diff = sceneV.z - ray.z; // positive when ray passed behind surface
-      if (diff > 0.01 && diff < stepLen * 2.8) {
-        // Binary search refinement (Domenicobrz / agostbiro style)
+      float diff = sceneV.z - ray.z;
+      if (diff > 0.01 && diff < stepLen * 3.2) {
         vec3 lo = prevRay, hi = ray;
-        for (int b = 0; b < 4; b++) {
+        for (int b = 0; b < 5; b++) {
           vec3 mid = 0.5 * (lo + hi);
           float md;
           vec2 muv = projectViewToUV(mid, md);
-          float msD = texture(u_depth, clamp(muv, 0.001, 0.999)).r;
-          vec3 msV = reconstructViewPos(clamp(muv, 0.001, 0.999), msD);
+          vec2 cmuv = clamp(muv, 0.001, 0.999);
+          float msD = texture(u_depth, cmuv).r;
+          vec3 msV = reconstructViewPos(cmuv, msD);
           if (msV.z - mid.z > 0.0) hi = mid;
           else lo = mid;
         }
@@ -93,16 +101,27 @@ vec4 traceSSR(vec2 uv, vec3 vPos, vec3 vNorm, float noise) {
     }
     prevRay = ray;
     ray += R * stepLen;
-    stepLen *= 1.07;
+    stepLen *= 1.08;
   }
-  if (!hit) return vec4(0.0);
-  float edgeFade = smoothstep(0.0, 0.12, hitUv.x) * smoothstep(1.0, 0.88, hitUv.x) *
-                   smoothstep(0.0, 0.12, hitUv.y) * smoothstep(1.0, 0.88, hitUv.y);
-  return vec4(texture(u_scene, hitUv).rgb, clamp(fresnel * u_rt.z * edgeFade, 0.0, 0.72));
+
+  if (!hit) {
+    if (!isWater) return vec4(0.0);
+    // Sky reflection fallback along reflected ray horizon so lakes reflect sky smoothly near edges
+    float skyFade = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
+    vec2 skyUv = vec2(clamp(uv.x + R.x * 0.25, 0.05, 0.95), clamp(0.65 + R.y * 0.28, 0.05, 0.95));
+    vec3 skyCol = mix(texture(u_scene, skyUv).rgb, vec3(0.55, 0.72, 0.95) * (0.25 + 0.75 * u_rtSun.w), skyFade * 0.35);
+    return vec4(skyCol, clamp(fresnel * u_rt.z * 0.65, 0.0, 0.75));
+  }
+
+  float edgeFade = smoothstep(0.0, 0.08, hitUv.x) * smoothstep(1.0, 0.92, hitUv.x) *
+                   smoothstep(0.0, 0.08, hitUv.y) * smoothstep(1.0, 0.92, hitUv.y);
+  vec3 reflCol = texture(u_scene, hitUv).rgb;
+  float alpha = clamp(fresnel * u_rt.z * edgeFade * (isWater ? 1.15 : 0.85), 0.0, isWater ? 0.92 : 0.72);
+  return vec4(reflCol, alpha);
 }
 #endif
 
-vec3 computeSSGI(vec2 uv, vec3 vPos, vec3 vNorm, vec3 baseCol, float noise) {
+vec3 computeSSGI(vec2 uv, vec3 vPos, vec3 vNorm, vec3 baseCol, float noise, bool isWater) {
   vec3 up = abs(vNorm.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
   vec3 T = normalize(cross(up, vNorm));
   vec3 B = cross(vNorm, T);
@@ -110,7 +129,7 @@ vec3 computeSSGI(vec2 uv, vec3 vPos, vec3 vNorm, vec3 baseCol, float noise) {
   vec3 indirect = vec3(0.0);
   float occ = 0.0;
   float wsum = 0.0;
-  int taps = SHADER_RT_GI;
+  int taps = isWater ? 0 : SHADER_RT_GI;
 
   for (int i = 0; i < 16; i++) {
     if (i >= taps) break;
@@ -134,46 +153,30 @@ vec3 computeSSGI(vec2 uv, vec3 vPos, vec3 vNorm, vec3 baseCol, float noise) {
     }
     vec3 hitV = reconstructViewPos(suv, sceneD);
     float dist = length(hitV - vPos);
-    float rangeW = 1.0 - smoothstep(radius * 0.5, radius * 2.2, dist);
+    float rangeW = 1.0 - smoothstep(radius * 0.45, radius * 2.2, dist);
     if (hitV.z > sampleV.z + 0.04) occ += rangeW;
     vec3 sc = texture(u_scene, suv).rgb;
     float lum = dot(sc, vec3(0.299, 0.587, 0.114));
-    indirect += sc * rangeW * (0.65 + lum * 1.2);
+    indirect += sc * rangeW * (0.75 + lum * 1.4);
     wsum += rangeW;
   }
 
-  float ao = 1.0 - clamp((occ / max(1.0, float(taps))) * 1.1, 0.0, 0.55);
-  vec3 bounce = indirect / max(1.0, wsum);
+  float ao = isWater ? 1.0 : (1.0 - clamp((occ / max(1.0, float(taps))) * 1.15, 0.0, 0.58));
+  vec3 bounce = wsum > 0.01 ? (indirect / wsum) : vec3(0.0);
 
-  // Directional contact shadows + subtle sun shafts
-  float sunShadow = 1.0;
+  // Volumetric sun shafts & warm Mie horizon scatter
   float godRay = 0.0;
-  if (u_rtSun.w > 0.05) {
+  if (u_rtSun.w > 0.05 && u_rtSun.z > 0.0) {
     vec2 sunVec = u_rtSun.xy - uv;
-    vec2 sunDir2 = normalize(sunVec + vec2(1e-4)) * u_rtSun.z;
-    int sSteps = min(14, SHADER_RT_STEPS);
-    float hits = 0.0;
-    float cz = -vPos.z;
-    for (int s = 1; s <= 14; s++) {
-      if (s > sSteps) break;
-      vec2 suv = uv + sunDir2 * (0.0045 * (float(s) + noise));
-      if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) break;
-      float sd = texture(u_depth, suv).r;
-      float sz = -reconstructViewPos(suv, sd).z;
-      if (cz - sz > 0.08 && cz - sz < 4.5) hits += 1.0;
+    vec2 grStep = sunVec * (1.0 / 10.0);
+    for (int g = 1; g <= 8; g++) {
+      vec2 guv = clamp(uv + grStep * (float(g) - 0.5 + noise * 0.5), 0.0, 1.0);
+      if (texture(u_depth, guv).r >= 0.9999) godRay += 0.125;
     }
-    sunShadow = mix(1.0, 0.40, clamp(hits / 2.5, 0.0, 1.0) * u_rtSun.w);
-    if (u_rtSun.z > 0.0) {
-      vec2 grStep = sunVec * (1.0 / 10.0);
-      for (int g = 1; g <= 8; g++) {
-        vec2 guv = clamp(uv + grStep * (float(g) - 0.5 + noise * 0.5), 0.0, 1.0);
-        if (texture(u_depth, guv).r >= 0.9999) godRay += 0.125;
-      }
-      godRay *= max(0.0, 1.0 - length(sunVec) * 0.85) * u_rtSun.w;
-    }
+    godRay *= max(0.0, 1.0 - length(sunVec) * 0.82) * u_rtSun.w;
   }
 
-  return baseCol * ao * sunShadow + baseCol * bounce * u_rt.y + vec3(1.0, 0.78, 0.45) * (godRay * 0.28);
+  return baseCol * ao + baseCol * bounce * u_rt.y + vec3(1.05, 0.78, 0.46) * (godRay * 0.34);
 }
 
 void main() {
@@ -183,31 +186,32 @@ void main() {
 
   if (depth >= 0.9999) {
     if (u_rtSun.z > 0.0 && u_rtSun.w > 0.05) {
-      float sd = max(0.0, 1.0 - length(v_uv - u_rtSun.xy) * 1.4);
-      baseCol += vec3(1.0, 0.72, 0.42) * pow(sd, 3.0) * 0.32 * u_rtSun.w;
+      float sd = max(0.0, 1.0 - length(v_uv - u_rtSun.xy) * 1.35);
+      baseCol += vec3(1.15, 0.78, 0.42) * pow(sd, 2.6) * 0.45 * u_rtSun.w;
     }
     o = vec4(baseCol, 1.0);
     return;
   }
 
   vec3 vPos = reconstructViewPos(v_uv, depth);
-  vec3 vNorm = reconstructViewNormal(v_uv, vPos);
+  vec4 gbuf = texture(u_gbuf, v_uv);
+  vec3 vNorm = length(gbuf.xyz) > 0.1 ? normalize(gbuf.xyz) : reconstructViewNormal(v_uv, vPos);
+  bool isWater = gbuf.a < -0.1;
 
-  vec3 cur = computeSSGI(v_uv, vPos, vNorm, baseCol, noise);
+  vec3 cur = computeSSGI(v_uv, vPos, vNorm, baseCol, noise, isWater);
 
 #ifdef SHADER_RT_SSR
-  vec4 refl = traceSSR(v_uv, vPos, vNorm, noise);
+  vec4 refl = traceSSR(v_uv, vPos, vNorm, gbuf.a, noise);
   if (refl.a > 0.005) {
     cur = mix(cur, refl.rgb, refl.a);
   }
 #endif
 
 #ifdef SHADER_RT_TEMPORAL
-  if (u_histValid > 0.5) {
+  if (u_histValid > 0.5 && !isWater) {
     vec4 prevClip = u_reproj * vec4(v_uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
     vec2 prevUv = (prevClip.xy / max(1e-4, abs(prevClip.w))) * 0.5 + 0.5;
     if (prevClip.w > 0.0 && prevUv.x >= 0.002 && prevUv.x <= 0.998 && prevUv.y >= 0.002 && prevUv.y <= 0.998) {
-      // Variance-guided 3x3 neighborhood AABB clamping (0beqz/realism-effects style)
       vec3 m1 = cur, m2 = cur * cur;
       for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) {
         if (dx == 0 && dy == 0) continue;
@@ -218,8 +222,8 @@ void main() {
       vec3 mean = m1 / 9.0;
       vec3 stdDev = sqrt(max(vec3(0.0), m2 / 9.0 - mean * mean));
       vec3 prevCol = texture(u_prevFrame, prevUv).rgb;
-      prevCol = clamp(prevCol, mean - stdDev * 1.35, mean + stdDev * 1.35);
-      cur = mix(cur, prevCol, 0.62);
+      prevCol = clamp(prevCol, mean - stdDev * 1.4, mean + stdDev * 1.4);
+      cur = mix(cur, prevCol, 0.58);
     }
   }
 #endif

@@ -55,13 +55,16 @@ test('CAS upscaler modes expose scaling and sharpening budgets and wire SHADER_C
   assert.ok(!offCas.includes('SHADER_CAS'));
 });
 
-test('RT_RESOLVE_FS and POST_FS include SSR/SSGI/temporal/CAS symbols and PASS_SOURCES registers rt_resolve', () => {
+test('RT_RESOLVE_FS and POST_FS include SSR/SSGI/temporal/CAS/ACES symbols and PASS_SOURCES registers rt_resolve', () => {
   assert.ok(PASS_SOURCES.rt_resolve);
-  for (const sym of ['reconstructViewPos', 'reconstructViewNormal', 'traceSSR', 'computeSSGI', 'u_reproj', 'SHADER_RT_TEMPORAL']) {
+  for (const sym of ['reconstructViewPos', 'reconstructViewNormal', 'traceSSR', 'computeSSGI', 'u_reproj', 'u_gbuf', 'SHADER_RT_TEMPORAL']) {
     assert.ok(RT_RESOLVE_FS.includes(sym), `RT_RESOLVE_FS missing ${sym}`);
   }
   assert.ok(POST_FS.includes('SHADER_CAS'));
+  assert.ok(POST_FS.includes('SHADER_ACES'));
   assert.ok(POST_FS.includes('u_casSharp'));
+  const rtFinal = finalDefines('off', 'vanilla', true, false, false, 'off', true);
+  assert.ok(rtFinal.includes('SHADER_ACES'));
 });
 
 test('OPTION_DEFAULTS keeps RT and upscaler off by default and sanitizes cleanly', () => {

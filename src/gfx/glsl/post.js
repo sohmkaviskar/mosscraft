@@ -30,10 +30,17 @@ out vec4 o;
 
 const float KNEE = 0.85;
 
+#ifdef SHADER_ACES
+vec3 toneMap(vec3 x) {
+  vec3 e = max(vec3(0.0), x * u_exposure * 1.12);
+  return clamp((e * (2.51 * e + 0.03)) / (e * (2.43 * e + 0.59) + 0.14), 0.0, 1.0);
+}
+#else
 vec3 toneMap(vec3 x) {
   vec3 e = x * u_exposure;
   return min(e, vec3(KNEE)) + (1.0 - KNEE) * (1.0 - exp(-max(e - KNEE, 0.0) / (1.0 - KNEE)));
 }
+#endif
 vec3 grade(vec3 c) {
   c = (c - 0.5) * u_contrast + 0.5;
   float l = dot(c, vec3(0.299, 0.587, 0.114));

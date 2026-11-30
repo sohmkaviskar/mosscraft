@@ -36,13 +36,14 @@ export function passesFor(tier) {
 }
 
 // Defines for the final composite pass (bloom / DoF / photoFX / CAS).
-export function finalDefines(tier, preset, withBloom, withDof = false, withPhotoFx = false, upscaler = 'off') {
+export function finalDefines(tier, preset, withBloom, withDof = false, withPhotoFx = false, upscaler = 'off', withAces = false) {
   let d = tier === 'off' ? ['SHADER_PIPELINE'] : tierDefines(tier, preset);
   if (!withBloom) d = d.filter((x) => !x.startsWith('SHADER_BLOOM_MIPS'));
   else if (!d.some((x) => x.startsWith('SHADER_BLOOM_MIPS'))) d.push('SHADER_BLOOM_MIPS 5');
   if (withDof) d = [...d, 'SHADER_DOF'];
   if (withPhotoFx) d = [...d, 'SHADER_PHOTO_FX'];
   if (isUpscaler(upscaler) && upscaler !== 'off') d = [...d, 'SHADER_CAS'];
+  if (withAces) d = [...d, 'SHADER_ACES'];
   return d;
 }
 
@@ -110,6 +111,9 @@ export class ShaderPipeline {
   get active() {
     return (this.effective !== 'off' || this.dof.enabled || this.photoFx.enabled || this.rtTier !== 'off' || this.upscaler !== 'off') && !this.lost;
   }
+  get rtActive() {
+    return this.rtTier !== 'off' && !this.lost && !!(this.targets.scene && this.targets.scene.gbuf);
+  }
   get budget() {
     return tierBudget(this.effective);
   }
@@ -166,7 +170,7 @@ export class ShaderPipeline {
       if (this.rtTier !== 'off') {
         this.programs.rt_resolve = this.variants.get('rt_resolve', rtDefines(this.rtTier));
       }
-      this.programs.final = this.variants.get('final', finalDefines(this.requested, this.preset, wantBloom, !!this.dof.enabled, !!this.photoFx.enabled, this.upscaler));
+      this.programs.final = this.variants.get('final', finalDefines(this.requested, this.preset, wantBloom, !!this.dof.enabled, !!this.photoFx.enabled, this.upscaler, this.rtTier !== 'off'));
       this.effective = this.requested;
       this.bloomOn = wantBloom;
     } catch (err) {
@@ -201,7 +205,7 @@ export class ShaderPipeline {
     this.targets.releaseBloom();
     this.bloomOn = false;
     try {
-      this.programs.final = this.variants.get('final', finalDefines(this.effective, this.preset, false, !!this.dof.enabled, !!this.photoFx.enabled, this.upscaler));
+      this.programs.final = this.variants.get('final', finalDefines(this.effective, this.preset, false, !!this.dof.enabled, !!this.photoFx.enabled, this.upscaler, this.rtTier !== 'off'));
     } catch (e) {
       this._fail('compile', 'Shaders are not available on this device, using the standard renderer.', e);
       return;
@@ -217,9 +221,10 @@ export class ShaderPipeline {
       ? upscalerBudget(this.upscaler).scale
       : (this.effective !== 'off' ? this.budget.scale : rtBudget(this.rtTier).scale);
     const w = Math.max(1, Math.floor(canvasW * scale)), h = Math.max(1, Math.floor(canvasH * scale));
+    const wantGbuf = this.rtTier !== 'off';
     const s = this.targets.scene;
-    if (!s || s.width !== w || s.height !== h) {
-      if (!this.targets.allocScene(w, h)) {
+    if (!s || s.width !== w || s.height !== h || !!s.gbuf !== wantGbuf) {
+      if (!this.targets.allocScene(w, h, wantGbuf)) {
         this._fail('framebuffer', 'Shaders are not available on this device, using the standard renderer.', new Error('framebuffer status 0x' + (this.targets.lastStatus || 0).toString(16)));
         return false;
       }
@@ -251,6 +256,11 @@ export class ShaderPipeline {
     const gl = this.gl, s = this.targets.scene;
     gl.bindFramebuffer(gl.FRAMEBUFFER, s.fbo);
     gl.viewport(0, 0, s.width, s.height);
+    if (s.gbuf) {
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      gl.clearBufferfv(gl.COLOR, 1, new Float32Array([0, 0, 1, 1]));
+      gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    }
   }
 
   _tri() {
@@ -323,17 +333,24 @@ export class ShaderPipeline {
         if (rp.u.u_reproj) gl.uniformMatrix4fv(rp.u.u_reproj, false, r.reproj);
         if (rp.u.u_histValid) gl.uniform1f(rp.u.u_histValid, this.histValid ? 1.0 : 0.0);
       }
+      if (s.gbuf && rp.u.u_gbuf) {
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, s.gbuf);
+        gl.uniform1i(rp.u.u_gbuf, 3);
+      }
       if (rp.u.u_proj) gl.uniformMatrix4fv(rp.u.u_proj, false, r.proj);
       if (rp.u.u_invProj) gl.uniformMatrix4fv(rp.u.u_invProj, false, r.invProj);
       if (rp.u.u_px) gl.uniform2f(rp.u.u_px, 1 / s.width, 1 / s.height);
-      const giStr = this.rtTier === 'lite' ? 0.28 : this.rtTier === 'low' ? 0.36 : this.rtTier === 'medium' ? 0.45 : this.rtTier === 'high' ? 0.52 : this.rtTier === 'ultra' ? 0.58 : 0.65;
-      const ssrStr = this.rtTier === 'low' ? 0.38 : this.rtTier === 'medium' ? 0.52 : this.rtTier === 'high' ? 0.62 : this.rtTier === 'ultra' ? 0.72 : 0.80;
+      const giStr = this.rtTier === 'lite' ? 0.34 : this.rtTier === 'low' ? 0.44 : this.rtTier === 'medium' ? 0.56 : this.rtTier === 'high' ? 0.65 : this.rtTier === 'ultra' ? 0.72 : 0.80;
+      const ssrStr = this.rtTier === 'low' ? 0.60 : this.rtTier === 'medium' ? 0.76 : this.rtTier === 'high' ? 0.88 : this.rtTier === 'ultra' ? 0.94 : 1.00;
       if (rp.u.u_rt) gl.uniform4f(rp.u.u_rt, rb.giRadius, giStr, ssrStr, Math.max(48, r.far || 160));
       if (rp.u.u_rtSun) {
         const sun = r.rtSun || [0.5, 0.5, -1, 0];
         gl.uniform4f(rp.u.u_rtSun, sun[0], sun[1], sun[2], sun[3]);
       }
       this._tri();
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, null);
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, null);
       gl.activeTexture(gl.TEXTURE1);
@@ -431,7 +448,7 @@ export class ShaderPipeline {
     for (const rt of RT_TIERS) {
       if (rt !== 'off') plan.push({ name: `rt_resolve|${rt}`, pass: 'rt_resolve', defines: rtDefines(rt) });
     }
-    plan.push({ name: 'final|cas', pass: 'final', defines: finalDefines('high', 'cinematic', true, false, false, 'quality') });
+    plan.push({ name: 'final|cas', pass: 'final', defines: finalDefines('high', 'cinematic', true, false, false, 'quality', true) });
     return this.variants.tryAll(plan);
   }
 }

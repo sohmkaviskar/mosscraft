@@ -11,7 +11,7 @@ export class RenderTargets {
     this.hasFloat = !!(gl && typeof gl.getExtension === 'function' && gl.getExtension('EXT_color_buffer_float'));
   }
 
-  _createColorDepthTarget(width, height, withDepth = true) {
+  _createColorDepthTarget(width, height, withDepth = true, withGbuf = false) {
     const gl = this.gl;
     const mkTex = (fmt) => {
       const color = gl.createTexture();
@@ -21,6 +21,16 @@ export class RenderTargets {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      let gbuf = null;
+      if (withGbuf) {
+        gbuf = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, gbuf);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, fmt, width, height);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      }
       let depth = null;
       if (withDepth) {
         depth = gl.createTexture();
@@ -34,6 +44,7 @@ export class RenderTargets {
       const fbo = gl.createFramebuffer();
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, color, 0);
+      if (gbuf) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, gbuf, 0);
       if (depth) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, depth, 0);
       const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -42,10 +53,11 @@ export class RenderTargets {
         this.lastStatus = status;
         gl.deleteFramebuffer(fbo);
         gl.deleteTexture(color);
+        if (gbuf) gl.deleteTexture(gbuf);
         if (depth) gl.deleteTexture(depth);
         return null;
       }
-      return { fbo, color, depth, width, height };
+      return { fbo, color, gbuf, depth, width, height };
     };
     if (this.hasFloat && gl.RGBA16F) {
       const hdr = mkTex(gl.RGBA16F);
@@ -55,9 +67,9 @@ export class RenderTargets {
   }
 
   // Colour uses RGBA16F when EXT_color_buffer_float is available (true HDR), falling back cleanly to RGBA8.
-  allocScene(width, height) {
+  allocScene(width, height, withGbuf = false) {
     this.releaseScene();
-    this.scene = this._createColorDepthTarget(width, height, true);
+    this.scene = this._createColorDepthTarget(width, height, true, withGbuf);
     return !!this.scene;
   }
 
@@ -91,6 +103,7 @@ export class RenderTargets {
     if (!s) return;
     gl.deleteFramebuffer(s.fbo);
     gl.deleteTexture(s.color);
+    if (s.gbuf) gl.deleteTexture(s.gbuf);
     gl.deleteTexture(s.depth);
     this.scene = null;
   }
