@@ -5,7 +5,8 @@ import {
   isRtTier, isUpscaler, rtBudget, upscalerBudget,
 } from '../src/gfx/tiers.js';
 import { rtDefines, finalDefines, PASS_SOURCES } from '../src/gfx/pipeline.js';
-import { RT_RESOLVE_FS } from '../src/gfx/glsl/rt.js';
+import { RT_RESOLVE_FS, RT_DENOISE_FS } from '../src/gfx/glsl/rt.js';
+import { buildBlockPaletteData, VOX_X, VOX_Y, VOX_Z, MAX_RT_LIGHTS } from '../src/gfx/voxel_rt.js';
 import { POST_FS } from '../src/gfx/glsl/post.js';
 import { buildPbrArrayData } from '../src/textures.js';
 import { TEX, texId } from '../src/blocks.js';
@@ -55,16 +56,24 @@ test('CAS upscaler modes expose scaling and sharpening budgets and wire SHADER_C
   assert.ok(!offCas.includes('SHADER_CAS'));
 });
 
-test('RT_RESOLVE_FS and POST_FS include SSR/SSGI/temporal/CAS/ACES symbols and PASS_SOURCES registers rt_resolve', () => {
+test('RT_RESOLVE_FS, RT_DENOISE_FS and POST_FS include DDA/godrays/SVGF/CAS/ACES symbols', () => {
   assert.ok(PASS_SOURCES.rt_resolve);
-  for (const sym of ['reconstructViewPos', 'reconstructViewNormal', 'traceSSR', 'computeSSGI', 'u_reproj', 'u_gbuf', 'SHADER_RT_TEMPORAL']) {
+  assert.ok(PASS_SOURCES.rt_denoise);
+  for (const sym of ['reconstructViewPos', 'traceSSR', 'traceVoxelDDA', 'computeVolumetricShafts', 'computeSSGI', 'u_reproj', 'u_gbuf', 'SHADER_RT_TEMPORAL']) {
     assert.ok(RT_RESOLVE_FS.includes(sym), `RT_RESOLVE_FS missing ${sym}`);
   }
+  assert.ok(RT_DENOISE_FS.includes('u_step'));
   assert.ok(POST_FS.includes('SHADER_CAS'));
   assert.ok(POST_FS.includes('SHADER_ACES'));
   assert.ok(POST_FS.includes('u_casSharp'));
   const rtFinal = finalDefines('off', 'vanilla', true, false, false, 'off', true);
   assert.ok(rtFinal.includes('SHADER_ACES'));
+  const pal = buildBlockPaletteData();
+  assert.equal(pal.length, 2048 * 4);
+  assert.equal(VOX_X, 96);
+  assert.equal(VOX_Y, 96);
+  assert.equal(VOX_Z, 96);
+  assert.equal(MAX_RT_LIGHTS, 32);
 });
 
 test('OPTION_DEFAULTS keeps RT and upscaler off by default and sanitizes cleanly', () => {

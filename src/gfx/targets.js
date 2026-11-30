@@ -6,6 +6,7 @@ export class RenderTargets {
     this.gl = gl;
     this.scene = null;   // { fbo, color, depth, width, height }
     this.history = null; // [texA, texB] for temporal SSGI/SSR reprojection
+    this.denoise = null; // scratch target for SVGF A-Trous denoiser
     this.histFbo = null;
     this.histIdx = 0;
     this.hasFloat = !!(gl && typeof gl.getExtension === 'function' && gl.getExtension('EXT_color_buffer_float'));
@@ -98,6 +99,20 @@ export class RenderTargets {
     this.history = null;
   }
 
+  allocDenoise(width, height) {
+    this.releaseDenoise();
+    this.denoise = this._createColorDepthTarget(width, height, false, false);
+    return !!this.denoise;
+  }
+
+  releaseDenoise() {
+    const gl = this.gl, d = this.denoise;
+    if (!d) return;
+    gl.deleteFramebuffer(d.fbo);
+    gl.deleteTexture(d.color);
+    this.denoise = null;
+  }
+
   releaseScene() {
     const gl = this.gl, s = this.scene;
     if (!s) return;
@@ -148,6 +163,7 @@ export class RenderTargets {
   releaseAll() {
     this.releaseScene();
     this.releaseHistory();
+    this.releaseDenoise();
     this.releaseBloom();
   }
 
@@ -155,6 +171,7 @@ export class RenderTargets {
   forget() {
     this.scene = null;
     this.history = null;
+    this.denoise = null;
     this.bloom = null;
   }
 }

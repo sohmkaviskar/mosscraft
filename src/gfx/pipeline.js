@@ -10,13 +10,15 @@ import { RenderTargets } from './targets.js';
 import { bloomChain } from './bloommath.js';
 import { POST_VS, POST_FS } from './glsl/post.js';
 import { BLOOM_FS } from './glsl/bloom.js';
-import { RT_RESOLVE_FS } from './glsl/rt.js';
+import { RT_RESOLVE_FS, RT_DENOISE_FS } from './glsl/rt.js';
+import { VOX_X, VOX_Y, VOX_Z } from './voxel_rt.js';
 import { ShaderUniformContract } from './shaderpack.js';
 
 // Shader sources by pass name. "composite" passes build the bloom chain; "final" shows the result.
 export const PASS_SOURCES = {
   final: { vs: POST_VS, fs: POST_FS },
   rt_resolve: { vs: POST_VS, fs: RT_RESOLVE_FS },
+  rt_denoise: { vs: POST_VS, fs: RT_DENOISE_FS },
   composite_bright: { vs: POST_VS, fs: BLOOM_FS, defs: ['BLOOM_MODE 0'] },
   composite_down: { vs: POST_VS, fs: BLOOM_FS, defs: ['BLOOM_MODE 1'] },
   composite_up: { vs: POST_VS, fs: BLOOM_FS, defs: ['BLOOM_MODE 2'] },
@@ -169,6 +171,7 @@ export class ShaderPipeline {
       }
       if (this.rtTier !== 'off') {
         this.programs.rt_resolve = this.variants.get('rt_resolve', rtDefines(this.rtTier));
+        this.programs.rt_denoise = this.variants.get('rt_denoise', []);
       }
       this.programs.final = this.variants.get('final', finalDefines(this.requested, this.preset, wantBloom, !!this.dof.enabled, !!this.photoFx.enabled, this.upscaler, this.rtTier !== 'off'));
       this.effective = this.requested;
@@ -238,6 +241,10 @@ export class ShaderPipeline {
           this.rtTier = 'off';
           this.histValid = false;
         }
+      }
+      const dn = this.targets.denoise;
+      if (this.rtTier !== 'off' && (!dn || dn.width !== w || dn.height !== h)) {
+        this.targets.allocDenoise(w, h);
       }
     }
     if (this.bloomOn) {
@@ -341,8 +348,35 @@ export class ShaderPipeline {
         gl.bindTexture(gl.TEXTURE_2D, s.gbuf);
         gl.uniform1i(rp.u.u_gbuf, 3);
       }
+      if (rp.u.u_shadowTex) {
+        gl.activeTexture(gl.TEXTURE4);
+        gl.bindTexture(gl.TEXTURE_2D, r.shadowTex || r.whiteTex);
+        gl.uniform1i(rp.u.u_shadowTex, 4);
+      }
+      if (r.voxelRt && rp.u.u_voxelTex) {
+        gl.activeTexture(gl.TEXTURE5);
+        gl.bindTexture(gl.TEXTURE_3D, r.voxelRt.voxelTex);
+        gl.uniform1i(rp.u.u_voxelTex, 5);
+        if (rp.u.u_blockPal) {
+          gl.activeTexture(gl.TEXTURE6);
+          gl.bindTexture(gl.TEXTURE_2D, r.voxelRt.palTex);
+          gl.uniform1i(rp.u.u_blockPal, 6);
+        }
+        if (rp.u.u_voxOffset) {
+          gl.uniform3f(rp.u.u_voxOffset, r.cam.x - r.voxelRt.originX, r.cam.y - r.voxelRt.originY, r.cam.z - r.voxelRt.originZ);
+        }
+        if (rp.u.u_voxInfo) gl.uniform4f(rp.u.u_voxInfo, VOX_X, VOX_Y, VOX_Z, 1);
+      } else if (rp.u.u_voxInfo) {
+        gl.uniform4f(rp.u.u_voxInfo, 0, 0, 0, 0);
+      }
       if (rp.u.u_proj) gl.uniformMatrix4fv(rp.u.u_proj, false, r.proj);
       if (rp.u.u_invProj) gl.uniformMatrix4fv(rp.u.u_invProj, false, r.invProj);
+      if (rp.u.u_invView && r.invView) gl.uniformMatrix4fv(rp.u.u_invView, false, r.invView);
+      if (rp.u.u_shadowVp && r.shadowVp) gl.uniformMatrix4fv(rp.u.u_shadowVp, false, r.shadowVp);
+      if (rp.u.u_sunWorld) {
+        const sunElev = Math.max(0, Math.min(1, (r.sunDir[1] || 0) * 2.5)) * (r.sun ?? 1);
+        gl.uniform4f(rp.u.u_sunWorld, r.sunDir[0] || 0, r.sunDir[1] || 1, r.sunDir[2] || 0, sunElev);
+      }
       if (rp.u.u_px) gl.uniform2f(rp.u.u_px, 1 / s.width, 1 / s.height);
       const giStr = this.rtTier === 'lite' ? 0.34 : this.rtTier === 'low' ? 0.44 : this.rtTier === 'medium' ? 0.56 : this.rtTier === 'high' ? 0.65 : this.rtTier === 'ultra' ? 0.72 : 0.80;
       const ssrStr = this.rtTier === 'low' ? 0.60 : this.rtTier === 'medium' ? 0.76 : this.rtTier === 'high' ? 0.88 : this.rtTier === 'ultra' ? 0.94 : 1.00;
@@ -352,15 +386,40 @@ export class ShaderPipeline {
         gl.uniform4f(rp.u.u_rtSun, sun[0], sun[1], sun[2], sun[3]);
       }
       this._tri();
-      gl.activeTexture(gl.TEXTURE3);
-      gl.bindTexture(gl.TEXTURE_2D, null);
-      gl.activeTexture(gl.TEXTURE2);
-      gl.bindTexture(gl.TEXTURE_2D, null);
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_3D, null);
+      gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, null);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, null);
       gl.activeTexture(gl.TEXTURE0);
       sceneTex = dst.color;
       rtRan = true;
+
+      // SVGF A-Trous edge-stopping denoiser pass
+      const dp = this.programs.rt_denoise;
+      const dn = this.targets.denoise;
+      if (dp && dn && s.gbuf) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, dn.fbo);
+        gl.viewport(0, 0, dn.width, dn.height);
+        gl.useProgram(dp.p);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, dst.color);
+        gl.uniform1i(dp.u.u_scene, 0);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, s.depth);
+        gl.uniform1i(dp.u.u_depth, 1);
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, s.gbuf);
+        gl.uniform1i(dp.u.u_gbuf, 3);
+        if (dp.u.u_px) gl.uniform2f(dp.u.u_px, 1 / s.width, 1 / s.height);
+        if (dp.u.u_step) gl.uniform1f(dp.u.u_step, 1.5);
+        this._tri();
+        gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.activeTexture(gl.TEXTURE0);
+        sceneTex = dn.color;
+      }
     }
 
     const bloom = this.bloomOn && this.targets.bloom;
@@ -452,6 +511,7 @@ export class ShaderPipeline {
     for (const rt of RT_TIERS) {
       if (rt !== 'off') plan.push({ name: `rt_resolve|${rt}`, pass: 'rt_resolve', defines: rtDefines(rt) });
     }
+    plan.push({ name: 'rt_denoise', pass: 'rt_denoise', defines: [] });
     plan.push({ name: 'final|cas', pass: 'final', defines: finalDefines('high', 'cinematic', true, false, false, 'quality', true) });
     return this.variants.tryAll(plan);
   }

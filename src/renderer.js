@@ -6,6 +6,7 @@ import { meshSingle, FACE_SHADE } from './mesher.js';
 import { items, I } from './items.js';
 import { mulberry32, Perlin } from './noise.js';
 import { ShaderPipeline } from './gfx/pipeline.js';
+import { VoxelRTVolume } from './gfx/voxel_rt.js';
 
 const SHADOW_VS = `#version 300 es
 layout(location=0) in vec3 a_pos;
@@ -73,6 +74,8 @@ precision highp sampler2DArray;
 uniform sampler2DArray u_tex;
 uniform sampler2DArray u_pbrTex;
 uniform sampler2D u_shadowTex;
+uniform sampler2D u_lightsTex;
+uniform int u_lightCount;
 uniform mat4 u_shadowVp;
 uniform mat4 u_view;
 uniform float u_sun;
@@ -197,7 +200,25 @@ void main() {
     float hemi = 0.62 + 0.38 * N.y;
 
     // NVIDIA BlockLightDefaults.TORCH_COLOR (1.0, 0.35, 0.1) + WARM (1.0, 0.57, 0.30) + held-torch directional NdotL
-    vec3 blockCol = vec3(1.00, 0.42, 0.12) * (pow(l.y, 1.65) * 3.2);
+    float blkBaseMul = u_lightCount > 0 ? 2.1 : 3.2;
+    vec3 blockCol = vec3(1.00, 0.42, 0.12) * (pow(l.y, 1.65) * blkBaseMul);
+    if (u_lightOverride.x < 0.0 && u_lightCount > 0) {
+      for (int li = 0; li < 32; li++) {
+        if (li >= u_lightCount) break;
+        vec4 lPosR = texelFetch(u_lightsTex, ivec2(li, 0), 0);
+        vec3 toL = lPosR.xyz - v_pos;
+        float d2 = dot(toL, toL);
+        float rad = lPosR.w;
+        if (d2 < rad * rad) {
+          float dist = sqrt(max(1e-4, d2));
+          float ndl = max(0.0, dot(N, toL / dist));
+          float att = clamp(1.0 - dist / rad, 0.0, 1.0);
+          att = (att * att) / (1.0 + d2 * 0.25);
+          vec4 lColI = texelFetch(u_lightsTex, ivec2(li, 1), 0);
+          blockCol += lColI.rgb * (lColI.a * att * (0.25 + 0.75 * ndl));
+        }
+      }
+    }
     if (u_heldLight > 0.0) {
       float hd = length(v_pos);
       float hAtt = max(0.0, u_heldLight - hd / 15.0);
@@ -472,6 +493,8 @@ export class Renderer {
     });
     canvas.addEventListener('webglcontextrestored', () => this.pipeline.onContextRestored());
     this.proj = m4.create(); this.view = m4.create(); this.vp = m4.create(); this.inv = m4.create();
+    this.invView = m4.create();
+    this.voxelRt = new VoxelRTVolume(gl);
     this.shadowVp = m4.create(); this.shadowFbo = null; this.shadowTex = null; this.shadowSize = 0;
     this.prevVp = m4.create(); this.invProj = m4.create(); this.reproj = m4.create(); this.deltaMat = m4.create();
     this._prevCam = { x: 0, y: 0, z: 0, valid: false };
@@ -832,6 +855,7 @@ export class Renderer {
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.pbrTex);
       gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, 16, 16, TEX.length, 0, gl.RGBA, gl.UNSIGNED_BYTE, pbrData);
     }
+    if (this.voxelRt) this.voxelRt.refreshPalette();
     this.flatMeshes.clear();
     this._buildItemAtlas();
   }
@@ -1041,6 +1065,7 @@ export class Renderer {
     m4.rotY(v, v, cam.yaw + Math.PI);
     m4.mul(this.vp, this.proj, v);
     m4.invert(this.inv, this.vp);
+    m4.invert(this.invView, this.view);
     this.frustum.set(this.vp);
 
     m4.invert(this.invProj, this.proj);
@@ -1146,6 +1171,15 @@ export class Renderer {
       gl.bindTexture(gl.TEXTURE_2D, this.shadowTex || this.whiteTex);
       gl.uniform1i(p.u.u_shadowTex, 4);
       gl.activeTexture(gl.TEXTURE0);
+    }
+    if (p.u.u_lightsTex) {
+      gl.activeTexture(gl.TEXTURE5);
+      gl.bindTexture(gl.TEXTURE_2D, (this.voxelRt && this.voxelRt.lightsTex) || this.whiteTex);
+      gl.uniform1i(p.u.u_lightsTex, 5);
+      gl.activeTexture(gl.TEXTURE0);
+    }
+    if (p.u.u_lightCount) {
+      gl.uniform1i(p.u.u_lightCount, this.pipeline.rtActive && this.voxelRt ? this.voxelRt.lightCount : 0);
     }
     gl.uniformMatrix4fv(p.u.u_vp, false, this.vp);
     gl.uniform3fv(p.u.u_frames, this.frames);
@@ -1279,6 +1313,7 @@ export class Renderer {
     if (pass === 0 && rtActive) {
       const rtLvl = ['off', 'lite', 'low', 'medium', 'high', 'ultra', 'extreme'].indexOf(this.pipeline.rtTier);
       this._renderShadowMap(world, cam, Math.max(1, rtLvl));
+      if (this.voxelRt) this.voxelRt.update(world, cam);
     }
     if (rtActive) {
       gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
