@@ -1209,7 +1209,7 @@ export class UI {
       const info = el('div', 'pack-info', row);
       el('div', 'txt', info, pack.name);
       el('div', 'mod-desc txt', info, pack.description);
-      el('span', 'mod-badge txt', row, isOn ? 'Active' : pack.tier.toUpperCase());
+      el('span', 'mod-badge txt', row, isOn ? 'Active' : (pack.rtTier || pack.tier).toUpperCase());
       row.addEventListener('click', () => {
         applyShaderPack(s, pack.id);
         g.applySettings();
