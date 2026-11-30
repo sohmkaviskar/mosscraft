@@ -4,7 +4,7 @@
 // is inactive (Off, a failed setup, a lost context) the renderer draws exactly as it always did.
 //
 // Passes are named like Iris/OptiFine passes so a pack loader could later fill the same slots.
-import { PRESETS, TIER_NAMES, PRESET_NAMES, isTier, tierBudget, tierDefines } from './tiers.js';
+import { PRESETS, TIER_NAMES, PRESET_NAMES, isTier, tierBudget, tierDefines, isRtTier, isUpscaler, rtBudget, upscalerBudget } from './tiers.js';
 import { VariantManager } from './variants.js';
 import { RenderTargets } from './targets.js';
 import { bloomChain } from './bloommath.js';
@@ -34,12 +34,20 @@ export function passesFor(tier) {
   return list;
 }
 
-// The defines of the final pass, with or without bloom/dof/photoFx.
-export function finalDefines(tier, preset, withBloom, withDof = false, withPhotoFx = false) {
+// The defines of the final pass, with or without bloom/dof/photoFx/rt/upscaler.
+export function finalDefines(tier, preset, withBloom, withDof = false, withPhotoFx = false, rtTier = 'off', upscaler = 'off') {
   let d = tier === 'off' ? ['SHADER_PIPELINE'] : tierDefines(tier, preset);
   if (!withBloom) d = d.filter((x) => !x.startsWith('SHADER_BLOOM_MIPS'));
   if (withDof) d = [...d, 'SHADER_DOF'];
   if (withPhotoFx) d = [...d, 'SHADER_PHOTO_FX'];
+  if (isRtTier(rtTier) && rtTier !== 'off') {
+    const rb = rtBudget(rtTier);
+    d = [...d, 'SHADER_RT', `SHADER_RT_STEPS ${rb.steps}`, `SHADER_RT_GI ${rb.giSamples}`];
+    if (rb.ssr) d.push('SHADER_RT_SSR');
+  }
+  if (isUpscaler(upscaler) && upscaler !== 'off') {
+    d = [...d, 'SHADER_CAS'];
+  }
   return d;
 }
 
@@ -58,6 +66,8 @@ export class ShaderPipeline {
     this.bloomKey = '';
     this.dof = { enabled: false, focusDist: 12, aperture: 1.5, maxBlur: 0.6, bokeh: true };
     this.photoFx = { enabled: false, filter: 0, intensity: 1, grain: 0, vignette: 0, aberration: 0, letterbox: 0, exposure: 1, contrast: 1 };
+    this.rtTier = 'off';
+    this.upscaler = 'off';
     this.noticed = new Set();
     this.programs = {};
     this.stats = { setups: 0, failures: 0 };
@@ -92,7 +102,7 @@ export class ShaderPipeline {
   }
 
   get active() {
-    return (this.effective !== 'off' || this.dof.enabled || this.photoFx.enabled) && !this.lost;
+    return (this.effective !== 'off' || this.dof.enabled || this.photoFx.enabled || this.rtTier !== 'off' || this.upscaler !== 'off') && !this.lost;
   }
   get budget() {
     return tierBudget(this.effective);
@@ -103,11 +113,15 @@ export class ShaderPipeline {
 
   // Called from applySettings(). Cheap when nothing changed. Changing only the look just stores it
   // (the values are uniforms); changing the tier rebuilds the targets and programs for that tier.
-  setSettings(tier, preset) {
+  setSettings(tier, preset, rtTier = this.rtTier, upscaler = this.upscaler) {
     if (PRESET_NAMES.includes(preset)) this.preset = preset;
     if (!isTier(tier)) tier = 'off';
-    if (tier === this.requested) return;
+    const nextRt = isRtTier(rtTier) ? rtTier : 'off';
+    const nextUp = isUpscaler(upscaler) ? upscaler : 'off';
+    if (tier === this.requested && nextRt === this.rtTier && nextUp === this.upscaler) return;
     this.requested = tier;
+    this.rtTier = nextRt;
+    this.upscaler = nextUp;
     this._setup();
   }
 
@@ -130,14 +144,14 @@ export class ShaderPipeline {
     this.bloomOn = false;
     this.bloomKey = '';
     this.stats.setups++;
-    if ((this.requested === 'off' && !this.dof.enabled && !this.photoFx.enabled) || this.lost) return;
+    if ((this.requested === 'off' && !this.dof.enabled && !this.photoFx.enabled && this.rtTier === 'off' && this.upscaler === 'off') || this.lost) return;
     try {
       const wantBloom = this.requested !== 'off' && this.budget_of(this.requested).bloomMips > 0;
       for (const pass of passesFor(this.requested)) {
         if (pass === 'final') continue;
         this.programs[pass] = this.variants.get(pass, []);
       }
-      this.programs.final = this.variants.get('final', finalDefines(this.requested, this.preset, wantBloom, !!this.dof.enabled, !!this.photoFx.enabled));
+      this.programs.final = this.variants.get('final', finalDefines(this.requested, this.preset, wantBloom, !!this.dof.enabled, !!this.photoFx.enabled, this.rtTier, this.upscaler));
       this.effective = this.requested;
       this.bloomOn = wantBloom;
     } catch (err) {
@@ -184,7 +198,9 @@ export class ShaderPipeline {
   // and match; returns true when this frame should go through the pipeline.
   prepare(canvasW, canvasH) {
     if (!this.active) return false;
-    const scale = this.budget.scale;
+    const scale = this.upscaler !== 'off'
+      ? upscalerBudget(this.upscaler).scale
+      : (this.effective !== 'off' ? this.budget.scale : rtBudget(this.rtTier).scale);
     const w = Math.max(1, Math.floor(canvasW * scale)), h = Math.max(1, Math.floor(canvasH * scale));
     const s = this.targets.scene;
     if (!s || s.width !== w || s.height !== h) {
@@ -272,12 +288,22 @@ export class ShaderPipeline {
       gl.uniform1i(p.u.u_bloom, 1);
       gl.uniform1f(p.u.u_bloomStrength, look.bloomStrength);
     }
-    if (this.dof.enabled && p.u.u_depth) {
+    const needDepth = this.dof.enabled || this.rtTier !== 'off';
+    if (needDepth && p.u.u_depth) {
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, s.depth);
       gl.uniform1i(p.u.u_depth, 2);
-      gl.uniform4f(p.u.u_dof, this.dof.focusDist, this.dof.aperture, this.dof.maxBlur, Math.max(48, (r.far || 160) * 2));
-      if (p.u.u_dofBokeh) gl.uniform1f(p.u.u_dofBokeh, this.dof.bokeh ? 1 : 0);
+      if (this.dof.enabled && p.u.u_dof) {
+        gl.uniform4f(p.u.u_dof, this.dof.focusDist, this.dof.aperture, this.dof.maxBlur, Math.max(48, (r.far || 160) * 2));
+        if (p.u.u_dofBokeh) gl.uniform1f(p.u.u_dofBokeh, this.dof.bokeh ? 1 : 0);
+      }
+      if (this.rtTier !== 'off' && p.u.u_rt) {
+        const rb = rtBudget(this.rtTier);
+        gl.uniform4f(p.u.u_rt, rb.giRadius, 0.28 + rb.giSamples * 0.015, rb.ssr ? 0.55 : 0.0, Math.max(48, (r.far || 160) * 2));
+      }
+    }
+    if (this.upscaler !== 'off' && p.u.u_casSharp) {
+      gl.uniform1f(p.u.u_casSharp, upscalerBudget(this.upscaler).sharp);
     }
     gl.uniform2f(p.u.u_px, 1 / s.width, 1 / s.height);
     const baseExp = this.effective === 'off' ? 1.0 : look.exposure;
@@ -293,7 +319,7 @@ export class ShaderPipeline {
       if (p.u.u_letterbox) gl.uniform1f(p.u.u_letterbox, this.photoFx.letterbox);
     }
     this._tri();
-    if (this.dof.enabled) {
+    if (this.dof.enabled || this.rtTier !== 'off') {
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, null);
     }

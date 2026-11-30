@@ -32,6 +32,8 @@ export const OPTION_DEFAULTS = Object.freeze({
   modPhotoMode: true,
   photoDefaultScale: 1,
   photoGuide: 'none',
+  rtTier: 'off',
+  upscaler: 'off',
 });
 
 // closest allowed value in a list (so an edited or corrupted save still lands on something valid)
@@ -72,6 +74,8 @@ export function sanitizeOptions(s) {
     modPhotoMode: bool(o.modPhotoMode, D.modPhotoMode),
     photoDefaultScale: nearest([1, 2, 4], o.photoDefaultScale, D.photoDefaultScale),
     photoGuide: ['none', 'thirds', 'spiral', 'cross'].includes(o.photoGuide) ? o.photoGuide : D.photoGuide,
+    rtTier: ['off', 'lite', 'low', 'medium', 'high', 'ultra', 'extreme'].includes(o.rtTier) ? o.rtTier : D.rtTier,
+    upscaler: ['off', 'ultra_quality', 'quality', 'balanced', 'performance', 'ultra_perf'].includes(o.upscaler) ? o.upscaler : D.upscaler,
   };
 }
 

@@ -4,6 +4,8 @@ import { parsePackMcmeta, parseAnimMcmeta, resolvePackAssetPath, rescaleRGBA, Te
 import { AnimClip, Animator, BIPED_CLIPS } from '../src/anim.js';
 import { validateShaderPack, ShaderUniformContract } from '../src/gfx/shaderpack.js';
 import { KEYBIND_DEFAULTS, KEYBIND_ORDER } from '../src/keybinds.js';
+import { RT_TIERS, UPSCALER_MODES, rtBudget, upscalerBudget } from '../src/gfx/tiers.js';
+import { sanitizeOptions } from '../src/options.js';
 
 test('parsePackMcmeta validates pack_format and description', () => {
   const ok = parsePackMcmeta(JSON.stringify({ pack: { pack_format: 34, description: 'MossCraft HD' } }));
@@ -73,4 +75,23 @@ test('validateShaderPack and ShaderUniformContract accept valid shader packs', (
 test('KeyG is bound to zoom by default', () => {
   assert.equal(KEYBIND_DEFAULTS.zoom, 'KeyG');
   assert.ok(KEYBIND_ORDER.includes('zoom'));
+});
+
+test('RT_TIERS (Off..Extreme) and CAS Upscaler budgets scale monotonically and sanitize safely', () => {
+  assert.deepEqual(RT_TIERS, ['off', 'lite', 'low', 'medium', 'high', 'ultra', 'extreme']);
+  let prevSteps = -1;
+  for (const tier of RT_TIERS) {
+    const b = rtBudget(tier);
+    assert.ok(b.steps >= prevSteps);
+    prevSteps = b.steps;
+  }
+  assert.equal(upscalerBudget('performance').scale < 1, true);
+  assert.equal(UPSCALER_MODES.includes('ultra_perf'), true);
+
+  const s = sanitizeOptions({ rtTier: 'extreme', upscaler: 'quality' });
+  assert.equal(s.rtTier, 'extreme');
+  assert.equal(s.upscaler, 'quality');
+  const fallback = sanitizeOptions({ rtTier: 'invalid', upscaler: 'dlss' });
+  assert.equal(fallback.rtTier, 'off');
+  assert.equal(fallback.upscaler, 'off');
 });

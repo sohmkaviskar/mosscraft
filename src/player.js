@@ -551,7 +551,7 @@ export class Player extends Living {
 
     // hotbar selection
     for (let i = 0; i < 9; i++) if (input.pressed('Digit' + (i + 1))) { this.inv.selected = i; g.ui.onSelect(); }
-    if (input.wheel) {
+    if (input.wheel && !input.action('zoom')) {
       this.inv.selected = (((this.inv.selected + Math.sign(input.wheel)) % 9) + 9) % 9;
       input.wheel = 0;
       g.ui.onSelect();

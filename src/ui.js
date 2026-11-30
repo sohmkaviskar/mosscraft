@@ -11,6 +11,7 @@ import { Minimap } from './minimap.js';
 import { BIOME_INFO, MOB_TIPS, STRUCTURE_INFO } from './journal.js';
 import { MOBS } from './mobs.js';
 import { MODS, MOD_CATEGORIES, RESOURCE_PACKS, SHADER_PACKS, filterMods, isModEnabled, activeShaderPackId, applyShaderPack } from './mods.js';
+import { RT_TIERS, RT_LABELS, UPSCALER_MODES, UPSCALER_BUDGETS } from './gfx/tiers.js';
 import { getItemKnowledge } from './item_info.js';
 import { PHOTO_GUIDES, PHOTO_SCALES, PHOTO_FILTERS, PHOTO_LETTERBOX, PHOTO_LETTERBOX_NAMES, EXPORT_FORMATS, exportCameraPath, sanitizeCameraPath, totalPathDuration, evaluateCameraPath } from './photomode.js';
 
@@ -921,6 +922,8 @@ export class UI {
     stepper(grid, 'Particles', 'particles', [0, 1, 2], (v) => PARTICLE_NAMES[v]);
     this._button(grid, 'Shaders: ' + nameOf(TIERS, s.shaderTier), (b) => { s.shaderTier = cycle(TIERS, s.shaderTier); b.textContent = 'Shaders: ' + nameOf(TIERS, s.shaderTier); apply(); });
     this._button(grid, 'Shader Look: ' + nameOf(LOOKS, s.shaderPreset), (b) => { s.shaderPreset = cycle(LOOKS, s.shaderPreset); b.textContent = 'Shader Look: ' + nameOf(LOOKS, s.shaderPreset); apply(); });
+    stepper(grid, 'Screen-Space RT', 'rtTier', RT_TIERS, (v) => RT_LABELS[v] || 'Off');
+    stepper(grid, 'Upscaler (CAS)', 'upscaler', UPSCALER_MODES, (v) => (UPSCALER_BUDGETS[v] || UPSCALER_BUDGETS.off).label);
     this._button(grid, 'GUI Scale: ' + GS[s.guiScale], (b) => { s.guiScale = (s.guiScale + 1) % 5; b.textContent = 'GUI Scale: ' + GS[s.guiScale]; this.setScale(); g.saveSettings(); });
     this._button(grid, 'Fullscreen (F11)', () => g.toggleFullscreen());
     toggle(grid, 'Show FPS', 'showFps');
@@ -1215,6 +1218,15 @@ export class UI {
       });
     }
 
+    const rtRow = el('div', 'row', m);
+    this._button(rtRow, 'RT Quality: ' + (RT_LABELS[s.rtTier] || 'Off'), () => {
+      s.rtTier = RT_TIERS[(RT_TIERS.indexOf(s.rtTier) + 1) % RT_TIERS.length];
+      g.applySettings(); g.saveSettings(); this.showShaderPacks(back);
+    }, 'half');
+    this._button(rtRow, 'Upscaler: ' + (UPSCALER_BUDGETS[s.upscaler] || UPSCALER_BUDGETS.off).label, () => {
+      s.upscaler = UPSCALER_MODES[(UPSCALER_MODES.indexOf(s.upscaler) + 1) % UPSCALER_MODES.length];
+      g.applySettings(); g.saveSettings(); this.showShaderPacks(back);
+    }, 'half');
     const row = el('div', 'row', m);
     this._button(row, 'Color Correction...', () => this.showOptions(() => this.showShaderPacks(back), 'color'), 'half');
     this._button(row, 'Done', back, 'half');

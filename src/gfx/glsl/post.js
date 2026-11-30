@@ -53,6 +53,93 @@ float calcCoC(vec2 uv) {
 }
 #endif
 
+#ifdef SHADER_RT
+#ifndef SHADER_DOF
+uniform sampler2D u_depth;
+#endif
+uniform vec4 u_rt;       // x=giRadius, y=giStrength, z=ssrStrength, w=far
+float rtLinDepth(float d) {
+  float z = d * 2.0 - 1.0;
+  float farP = max(48.0, u_rt.w);
+  return (2.0 * 0.05 * farP) / max(0.0001, farP + 0.05 - z * (farP - 0.05));
+}
+vec3 rtNormal(vec2 uv, float centerZ) {
+  float dzx = rtLinDepth(texture(u_depth, clamp(uv + vec2(u_px.x, 0.0), 0.0, 1.0)).r) - centerZ;
+  float dzy = rtLinDepth(texture(u_depth, clamp(uv + vec2(0.0, u_px.y), 0.0, 1.0)).r) - centerZ;
+  return normalize(vec3(-dzx, -dzy, max(0.015, centerZ * 0.004)));
+}
+vec3 applyScreenSpaceRT(vec2 uv, vec3 baseCol) {
+  float rawD = texture(u_depth, uv).r;
+  if (rawD >= 0.9999) return baseCol;
+  float cz = rtLinDepth(rawD);
+  vec3 n = rtNormal(uv, cz);
+  vec3 gi = vec3(0.0);
+  float occ = 0.0;
+  float wsum = 0.0;
+  float noise = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+  int taps = SHADER_RT_GI;
+  for (int i = 0; i < 16; i++) {
+    if (i >= taps) break;
+    float fi = float(i) + noise;
+    float ang = fi * 2.3999632;
+    float r = sqrt((fi + 0.5) / float(taps)) * u_rt.x;
+    vec2 suv = clamp(uv + vec2(cos(ang), sin(ang)) * r, 0.001, 0.999);
+    float sz = rtLinDepth(texture(u_depth, suv).r);
+    float dz = cz - sz;
+    float rangeW = 1.0 - smoothstep(0.4, 3.5, abs(dz));
+    vec3 sc = texture(u_scene, suv).rgb;
+    if (dz > 0.05 && dz < 3.2) occ += rangeW;
+    gi += sc * rangeW;
+    wsum += rangeW;
+  }
+  float ao = 1.0 - clamp((occ / max(1.0, float(taps))) * 0.85, 0.0, 0.45);
+  vec3 bounce = gi / max(1.0, wsum);
+  vec3 outCol = baseCol * ao + baseCol * bounce * u_rt.y;
+#ifdef SHADER_RT_SSR
+  // Screen-space ray march along reflective view vector (inspired by realism-effects SSR)
+  vec3 viewDir = normalize(vec3(uv * 2.0 - 1.0, -1.0));
+  vec3 refl = reflect(viewDir, n);
+  float fresnel = pow(clamp(1.0 - max(0.0, dot(-viewDir, n)), 0.0, 1.0), 3.0);
+  if (fresnel > 0.08 && u_rt.z > 0.01) {
+    vec2 stepUv = refl.xy * (u_rt.x * 0.14);
+    int steps = SHADER_RT_STEPS;
+    for (int s = 1; s <= 48; s++) {
+      if (s > steps) break;
+      vec2 ruv = uv + stepUv * (float(s) + noise);
+      if (ruv.x < 0.0 || ruv.x > 1.0 || ruv.y < 0.0 || ruv.y > 1.0) break;
+      float rz = rtLinDepth(texture(u_depth, ruv).r);
+      float rayZ = cz + refl.z * float(s) * 0.45;
+      float diff = rayZ - rz;
+      if (diff > 0.04 && diff < 1.25) {
+        vec3 hitCol = texture(u_scene, ruv).rgb;
+        float edge = 1.0 - max(abs(ruv.x * 2.0 - 1.0), abs(ruv.y * 2.0 - 1.0));
+        outCol = mix(outCol, hitCol, clamp(fresnel * u_rt.z * edge, 0.0, 0.42));
+        break;
+      }
+    }
+  }
+#endif
+  return clamp(outCol, 0.0, 4.0);
+}
+#endif
+
+#ifdef SHADER_CAS
+uniform float u_casSharp;
+vec3 sampleSceneCAS(vec2 uv) {
+  vec3 e = texture(u_scene, uv).rgb;
+  vec3 b = texture(u_scene, uv + vec2(0.0, -u_px.y)).rgb;
+  vec3 d = texture(u_scene, uv + vec2(-u_px.x, 0.0)).rgb;
+  vec3 f = texture(u_scene, uv + vec2(u_px.x, 0.0)).rgb;
+  vec3 h = texture(u_scene, uv + vec2(0.0, u_px.y)).rgb;
+  vec3 mn = min(e, min(min(b, d), min(f, h)));
+  vec3 mx = max(e, max(max(b, d), max(f, h)));
+  vec3 amp = clamp(min(mn, 1.0 - mx) / max(mx, vec3(0.0001)), 0.0, 1.0);
+  float w = -0.18 * u_casSharp;
+  vec3 res = (e + (b + d + f + h) * (w * dot(amp, vec3(0.3333)))) / (1.0 + 4.0 * w * dot(amp, vec3(0.3333)));
+  return clamp(res, 0.0, 4.0);
+}
+#endif
+
 vec3 shade(vec2 uv) {
 #ifdef SHADER_DOF
   float coc = calcCoC(uv);
@@ -75,7 +162,14 @@ vec3 shade(vec2 uv) {
     c = texture(u_scene, uv).rgb;
   }
 #else
+  #ifdef SHADER_CAS
+  vec3 c = sampleSceneCAS(uv);
+  #else
   vec3 c = texture(u_scene, uv).rgb;
+  #endif
+#endif
+#ifdef SHADER_RT
+  c = applyScreenSpaceRT(uv, c);
 #endif
 #ifdef SHADER_BLOOM_MIPS
   c += texture(u_bloom, uv).rgb * u_bloomStrength;

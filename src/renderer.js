@@ -276,8 +276,8 @@ export class Renderer {
   }
 
   // Shaders option from the settings screen: tier = off|low|medium|high, preset = vanilla|cinematic.
-  setShaderSettings(tier, preset) {
-    this.pipeline.setSettings(tier, preset);
+  setShaderSettings(tier, preset, rtTier = 'off', upscaler = 'off') {
+    this.pipeline.setSettings(tier, preset, rtTier, upscaler);
   }
   // Runs the post chain and shows the frame. Does nothing when the pipeline is inactive.
   endScene() {

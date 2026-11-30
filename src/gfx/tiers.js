@@ -8,6 +8,35 @@ export const PRESET_NAMES = ['vanilla', 'cinematic'];
 export const DEFAULT_TIER = 'off';
 export const DEFAULT_PRESET = 'vanilla';
 
+export const RT_TIERS = ['off', 'lite', 'low', 'medium', 'high', 'ultra', 'extreme'];
+export const RT_LABELS = Object.freeze({
+  off: 'Off', lite: 'Lite', low: 'Low', medium: 'Medium', high: 'High', ultra: 'Ultra', extreme: 'Extreme',
+});
+export const RT_BUDGETS = Object.freeze({
+  off:     Object.freeze({ steps: 0,  giSamples: 0,  giRadius: 0.00, ssr: false, contactShadow: false, scale: 1.00 }),
+  lite:    Object.freeze({ steps: 6,  giSamples: 3,  giRadius: 0.04, ssr: false, contactShadow: true,  scale: 0.75 }),
+  low:     Object.freeze({ steps: 10, giSamples: 4,  giRadius: 0.06, ssr: true,  contactShadow: true,  scale: 0.80 }),
+  medium:  Object.freeze({ steps: 16, giSamples: 6,  giRadius: 0.08, ssr: true,  contactShadow: true,  scale: 0.85 }),
+  high:    Object.freeze({ steps: 24, giSamples: 8,  giRadius: 0.11, ssr: true,  contactShadow: true,  scale: 1.00 }),
+  ultra:   Object.freeze({ steps: 32, giSamples: 12, giRadius: 0.14, ssr: true,  contactShadow: true,  scale: 1.00 }),
+  extreme: Object.freeze({ steps: 48, giSamples: 16, giRadius: 0.18, ssr: true,  contactShadow: true,  scale: 1.00 }),
+});
+
+export const UPSCALER_MODES = ['off', 'ultra_quality', 'quality', 'balanced', 'performance', 'ultra_perf'];
+export const UPSCALER_BUDGETS = Object.freeze({
+  off:           Object.freeze({ label: 'Off (Native)',       scale: 1.00, sharp: 0.00 }),
+  ultra_quality: Object.freeze({ label: 'CAS Ultra Quality',  scale: 0.85, sharp: 0.45 }),
+  quality:       Object.freeze({ label: 'CAS Quality',        scale: 0.75, sharp: 0.55 }),
+  balanced:      Object.freeze({ label: 'CAS Balanced',       scale: 0.67, sharp: 0.65 }),
+  performance:   Object.freeze({ label: 'CAS Performance',    scale: 0.58, sharp: 0.75 }),
+  ultra_perf:    Object.freeze({ label: 'CAS Ultra Perf',     scale: 0.50, sharp: 0.85 }),
+});
+
+export const isRtTier = (v) => RT_TIERS.includes(v);
+export const isUpscaler = (v) => UPSCALER_MODES.includes(v);
+export function rtBudget(tier) { return RT_BUDGETS[isRtTier(tier) ? tier : 'off']; }
+export function upscalerBudget(mode) { return UPSCALER_BUDGETS[isUpscaler(mode) ? mode : 'off']; }
+
 // The only numbers the GPU code reads. Every cost is non-decreasing from low to medium to high.
 //   scale       fraction of the canvas size the scene is rendered at
 //   shadowRes   sun shadow map size in texels (0 = no shadows)
