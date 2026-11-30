@@ -9,12 +9,15 @@ export const VOX_Z = 96;
 export const MAX_RT_LIGHTS = 32;
 
 function lightRgbForKey(key) {
-  if (/soul_/.test(key)) return [0.15, 0.45, 1.0];
-  if (/redstone/.test(key)) return [1.0, 0.15, 0.04];
-  if (/sea_lantern|conduit|beacon|end_rod/.test(key)) return [0.65, 0.92, 1.0];
-  if (/amethyst|crying_obsidian|portal/.test(key)) return [0.65, 0.35, 1.0];
-  if (/glow_lichen/.test(key)) return [0.45, 0.85, 0.42];
-  return [1.0, 0.42, 0.12]; // NVIDIA BlockLightDefaults.TORCH_COLOR / WARM
+  // Complementary Shaders blocklightColors.glsl palette (normalized linear ratios)
+  if (/soul_/.test(key)) return [0.14, 0.91, 1.0];
+  if (/redstone/.test(key)) return [1.0, 0.05, 0.05];
+  if (/sea_lantern|conduit|beacon/.test(key)) return [0.67, 0.83, 1.0];
+  if (/portal|crying_obsidian|amethyst/.test(key)) return [0.82, 0.18, 1.0];
+  if (/lava|magma|shroomlight/.test(key)) return [1.0, 0.28, 0.06];
+  if (/glowstone|redstone_lamp/.test(key)) return [1.0, 0.53, 0.24];
+  if (/glow_lichen/.test(key)) return [0.55, 0.85, 0.75];
+  return [1.0, 0.37, 0.12]; // Torch / Lantern / Campfire
 }
 
 export function buildBlockPaletteData() {

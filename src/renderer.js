@@ -195,8 +195,12 @@ void main() {
     float skyOcc = smoothstep(0.06, 0.48, l.x);
     float directFactor = sh * NdotL * skyOcc * (u_rtChunk.z > 0.05 ? sunVis : 0.09);
 
-    vec3 sunTint = mix(sunTrans * 0.98, vec3(1.18, 0.65, 0.30), sunLow * 0.65);
-    vec3 skyTint = mix(vec3(0.008, 0.016, 0.048), vec3(0.08, 0.16, 0.40), clamp(u_sun, 0.0, 1.0));
+    // Complementary lightAndAmbientColors.glsl palette (noon -> sunset -> night)
+    vec3 noonCol = vec3(1.33, 1.13, 0.77);
+    vec3 sunsetCol = vec3(1.45, 0.65, 0.26);
+    vec3 nightCol = vec3(0.14, 0.13, 0.19);
+    vec3 sunTint = mix(mix(nightCol, mix(noonCol, sunsetCol, sunLow * 0.85), clamp(sunH * 2.4, 0.0, 1.0)), sunTrans * 1.15, 0.35);
+    vec3 skyTint = mix(vec3(0.015, 0.025, 0.055), vec3(0.14, 0.22, 0.42), clamp(u_sun, 0.0, 1.0));
     float hemi = 0.62 + 0.38 * N.y;
 
     // NVIDIA BlockLightDefaults.TORCH_COLOR (1.0, 0.35, 0.1) + WARM (1.0, 0.57, 0.30) + held-torch directional NdotL
@@ -251,6 +255,8 @@ void main() {
       float hAtt = max(0.0, u_heldLight - hd / 15.0);
       spec += pow(max(0.0, dot(N, V)), mix(12.0, 96.0, smoothK)) * smoothK * hAtt * hAtt * 0.65;
     }
+    // Complementary ggx.glsl soft highlight rolloff prevents harsh white clipping
+    spec = spec / (0.125 * spec + 1.0);
     vec3 F0 = mix(isWater ? vec3(0.0204) : (isGlass ? vec3(0.0426) : vec3(0.04)), linTex, metal);
     float fres = pow(1.0 - max(0.0, dot(N, V)), 4.5);
     vec3 linFog = pow(max(u_fogColor, vec3(0.0)), vec3(2.2));
