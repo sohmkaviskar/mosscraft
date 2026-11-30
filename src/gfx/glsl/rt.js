@@ -111,13 +111,13 @@ vec4 traceSSR(vec2 uv, vec3 vPos, vec3 vNorm, float gMask, float noise) {
   vec3 V = normalize(vPos);
   vec3 R = reflect(V, vNorm);
   float ndotv = clamp(dot(-V, vNorm), 0.0, 1.0);
-  float schlickW = 0.0204 + 0.9796 * pow(1.0 - ndotv, 4.0);
+  float schlickW = 0.0204 + 0.9796 * pow(1.0 - ndotv, 3.6);
   float fresnel = isWater
-    ? clamp(max(0.22, schlickW * 1.18), 0.0, 0.96)
+    ? clamp(max(0.32, schlickW * 1.25), 0.0, 0.96)
     : (0.04 + 0.76 * pow(1.0 - ndotv, 3.0)) * smoothstep(0.40, 0.95, smoothness);
   if (fresnel < 0.03) return vec4(0.0);
 
-  float stepLen = max(isWater ? 0.11 : 0.16, (-vPos.z) * 0.035);
+  float stepLen = max(isWater ? 0.08 : 0.15, (-vPos.z) * 0.028);
   vec3 ray = vPos + vNorm * 0.03 + R * (stepLen * (0.35 + noise * 0.55));
   int maxSteps = SHADER_RT_STEPS;
   vec2 hitUv = vec2(0.0);

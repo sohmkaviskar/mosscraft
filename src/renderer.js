@@ -152,10 +152,10 @@ void main() {
 
     bool isWater = v_anim > 0.5 && t.a < 0.95 && rough < 0.12;
     if (isWater) {
-      float w1 = sin(v_pos.x * 2.4 + u_time * 1.8 + v_pos.z * 0.7) * 0.032
-               + sin(v_pos.z * 5.2 - u_time * 2.3) * 0.014;
-      float w2 = cos(v_pos.z * 2.7 - u_time * 1.5 + v_pos.x * 0.6) * 0.032
-               + cos(v_pos.x * 5.0 + u_time * 2.1) * 0.014;
+      float w1 = sin(v_pos.x * 4.2 + u_time * 1.6 + v_pos.z * 1.9) * 0.006
+               + sin(v_pos.z * 8.5 - u_time * 2.1 - v_pos.x * 3.1) * 0.004;
+      float w2 = cos(v_pos.z * 4.6 - u_time * 1.4 + v_pos.x * 2.1) * 0.006
+               + cos(v_pos.x * 8.2 + u_time * 1.9 + v_pos.z * 2.7) * 0.004;
       N = normalize(geoN + vec3(w1, 0.0, w2));
     } else {
       float h = pbr.a;
@@ -181,7 +181,8 @@ void main() {
 
     // Un-bake Minecraft FACE_SHADE from v_ao so real NdotL + shadow controls directional lighting
     float baked = abs(geoN.x) * 0.6 + (geoN.y > 0.5 ? 1.0 : geoN.y < -0.5 ? 0.5 : 0.0) + abs(geoN.z) * 0.85;
-    vec3 linAO = pow(clamp(v_ao / max(0.45, baked), 0.0, 1.35), vec3(2.2));
+    vec3 cleanAO = clamp(v_ao / max(0.45, baked), 0.0, 1.35);
+    vec3 linAO = pow(cleanAO, vec3(1.38));
     vec3 linTex = pow(max(t.rgb, vec3(0.0)), vec3(2.2));
 
     // NVIDIA SkyLightRenderer.directAtmosphereTransmittance air-mass Rayleigh + Mie curve
@@ -195,13 +196,13 @@ void main() {
     float skyOcc = smoothstep(0.06, 0.48, l.x);
     float directFactor = sh * NdotL * skyOcc * (u_rtChunk.z > 0.05 ? sunVis : 0.09);
 
-    // Complementary lightAndAmbientColors.glsl palette (noon -> sunset -> night)
-    vec3 noonCol = vec3(1.33, 1.13, 0.77);
-    vec3 sunsetCol = vec3(1.45, 0.65, 0.26);
-    vec3 nightCol = vec3(0.14, 0.13, 0.19);
-    vec3 sunTint = mix(mix(nightCol, mix(noonCol, sunsetCol, sunLow * 0.85), clamp(sunH * 2.4, 0.0, 1.0)), sunTrans * 1.15, 0.35);
-    vec3 skyTint = mix(vec3(0.015, 0.025, 0.055), vec3(0.14, 0.22, 0.42), clamp(u_sun, 0.0, 1.0));
-    float hemi = 0.62 + 0.38 * N.y;
+    // Complementary lightAndAmbientColors.glsl balanced daylight + bright readable sky-blue shadow fill
+    vec3 noonCol = vec3(1.18, 1.12, 0.96);
+    vec3 sunsetCol = vec3(1.42, 0.72, 0.34);
+    vec3 nightCol = vec3(0.16, 0.18, 0.28);
+    vec3 sunTint = mix(mix(nightCol, mix(noonCol, sunsetCol, sunLow * 0.85), clamp(sunH * 2.4, 0.0, 1.0)), sunTrans * 1.15, 0.25);
+    vec3 skyTint = mix(vec3(0.03, 0.045, 0.095), vec3(0.38, 0.48, 0.72), clamp(u_sun, 0.0, 1.0));
+    float hemi = 0.70 + 0.30 * N.y;
 
     // NVIDIA BlockLightDefaults.TORCH_COLOR (1.0, 0.35, 0.1) + WARM (1.0, 0.57, 0.30) + held-torch directional NdotL
     float blkBaseMul = u_lightCount > 0 ? 1.15 : 2.1;
@@ -230,14 +231,18 @@ void main() {
       blockCol += vec3(1.00, 0.48, 0.15) * (hAtt * hAtt * hNdotL * 1.4);
     }
 
-    vec3 directLum = sunTint * (directFactor * 1.02);
-    vec3 ambLum = skyTint * (0.012 + 0.38 * (l.x * l.x) * hemi);
+    vec3 directLum = sunTint * (directFactor * 1.12);
+    vec3 ambLum = skyTint * (0.015 + 0.60 * l.x * hemi);
     vec3 totalLit = linAO * (directLum + ambLum + blockCol * mix(1.0, 0.30, clamp(directFactor, 0.0, 1.0)));
 
     // NVIDIA DEFAULT_WATER_TRANSMITTANCE = vec3(0.60, 0.90, 0.89), IOR = 1.33, Glass IOR = 1.52
     bool isGlass = !isWater && t.a < 0.96 && rough < 0.08;
-    vec3 surfTex = isWater ? pow(vec3(0.10, 0.42, 0.45), vec3(2.2)) * vec3(0.60, 0.90, 0.89) : linTex;
+    vec3 surfTex = isWater ? pow(vec3(0.14, 0.48, 0.56), vec3(2.2)) * vec3(0.60, 0.90, 0.89) : linTex;
     albedo = surfTex * totalLit;
+    // Keep grass & foliage lush emerald-green
+    if (!isWater && v_ao.g > v_ao.r * 1.05) {
+      albedo *= vec3(0.95, 1.10, 0.95);
+    }
 
     // Foliage thin-SSS (NVIDIA LabPBR DIFFUSION_SSS, DEFAULT_CUTOUT_SSS_ALBEDO = 0.5)
     if (v_ao.g > v_ao.r * 1.08 && t.a > 0.99) {
