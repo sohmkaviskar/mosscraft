@@ -437,6 +437,13 @@ body.no-crosshair .crosshair { display: none; }
 .pack-row { display: flex; align-items: center; justify-content: space-between; gap: calc(6px * var(--gs)); padding: calc(4px * var(--gs)); }
 .pack-info { display: flex; flex-direction: column; gap: calc(2px * var(--gs)); flex: 1; min-width: 0; }
 .pack-toggle { width: calc(46px * var(--gs)) !important; height: calc(18px * var(--gs)) !important; flex-shrink: 0; }
+.shader-split { display: flex; gap: calc(8px * var(--gs)); width: calc(380px * var(--gs)); margin-top: calc(4px * var(--gs)); align-items: flex-start; }
+.shader-list { width: calc(236px * var(--gs)); height: calc(146px * var(--gs)); margin: 0; padding: calc(4px * var(--gs)); background: rgba(0,0,0,0.72); }
+.shader-row { justify-content: center; text-align: center; padding: calc(4px * var(--gs)); cursor: pointer; }
+.shader-row.sel { outline: calc(1px * var(--gs)) solid #ffffff; background: rgba(255,255,255,0.08); }
+.shader-side { display: flex; flex-direction: column; gap: calc(3px * var(--gs)); width: calc(136px * var(--gs)); }
+.shader-side .btn { width: 100%; height: calc(18px * var(--gs)); font-size: calc(7px * var(--gs)); }
+.shader-info { margin-top: calc(4px * var(--gs)); font-size: calc(6.5px * var(--gs)); color: #b8b8b8; text-align: center; }
 
 /* Punched's Better Fresher 3D Books journal cover accent */
 .book-cover.book-3d {

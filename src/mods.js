@@ -155,100 +155,25 @@ export const RESOURCE_PACKS = Object.freeze([
 export const SHADER_PACKS = Object.freeze([
   {
     id: 'off-vanilla',
-    name: 'None (Internal Vanilla)',
+    name: 'OFF',
     tier: 'off',
     preset: 'vanilla',
     description: 'Maximum FPS. Classic MossCraft WebGL2 lighting with zero post-processing overhead.',
   },
   {
-    id: 'low-vanilla',
-    name: 'MossCraft Vanilla+ (Low)',
-    tier: 'low',
-    preset: 'vanilla',
-    description: 'Lightweight ACES tone mapping and FXAA anti-aliasing with minimal GPU cost.',
-  },
-  {
-    id: 'med-vanilla',
-    name: 'MossCraft Vanilla+ (Medium)',
-    tier: 'medium',
-    preset: 'vanilla',
-    description: 'Adds soft bloom, terrain shadows, animated water waves, and foliage sway.',
-  },
-  {
     id: 'high-vanilla',
-    name: 'MossCraft Vanilla+ (High)',
+    name: '(internal)',
     tier: 'high',
     preset: 'vanilla',
-    description: 'Full Vanilla+ pipeline including volumetric sun light shafts.',
+    description: 'Internal MossCraft Vanilla+ shader with soft bloom and light shafts.',
   },
   {
-    id: 'low-cinematic',
-    name: 'MossCraft Cinematic (Low)',
-    tier: 'low',
-    preset: 'cinematic',
-    description: 'Filmic contrast, subtle vignette, and ACES tone mapping.',
-  },
-  {
-    id: 'med-cinematic',
-    name: 'MossCraft Cinematic (Medium)',
-    tier: 'medium',
-    preset: 'cinematic',
-    description: 'Warm cinematic bloom, shadows, water reflections, and foliage sway.',
-  },
-  {
-    id: 'high-cinematic',
-    name: 'MossCraft Cinematic (High)',
-    tier: 'high',
-    preset: 'cinematic',
-    description: 'Ultra atmospheric cinematic preset with volumetric light shafts.',
-  },
-  {
-    id: 'rtx-lite',
-    name: 'Moss Shader v1.0.1 (Lite)',
-    tier: 'off',
-    preset: 'vanilla',
-    rtTier: 'lite',
-    description: 'Moss Shader v1.0.1: Entry Screen-Space GI + 512px shadows + LabPBR & ACES.',
-  },
-  {
-    id: 'rtx-low',
-    name: 'Moss Shader v1.0.1 (Low)',
-    tier: 'off',
-    preset: 'vanilla',
-    rtTier: 'low',
-    description: 'Moss Shader v1.0.1: SSR mirror water, temporal SSGI, 1024px shadows & point lights.',
-  },
-  {
-    id: 'rtx-medium',
-    name: 'Moss Shader v1.0.1 (Medium)',
-    tier: 'off',
-    preset: 'vanilla',
-    rtTier: 'medium',
-    description: 'Moss Shader v1.0.1: 3D Voxel DDA reflections, 3D shadow god rays & SVGF denoiser.',
-  },
-  {
-    id: 'rtx-high',
-    name: 'Moss Shader v1.0.1 (High)',
+    id: 'moss-shader',
+    name: 'Moss Shader v1.0.1',
     tier: 'off',
     preset: 'vanilla',
     rtTier: 'high',
-    description: 'Moss Shader v1.0.1: 2048px soft shadows, native-res SSR+SSGI, 3D DDA & sunbeams.',
-  },
-  {
-    id: 'rtx-ultra',
-    name: 'Moss Shader v1.0.1 (Ultra)',
-    tier: 'off',
-    preset: 'vanilla',
-    rtTier: 'ultra',
-    description: 'Moss Shader v1.0.1: High-sample 3D hemisphere GI, mirror water & full LabPBR.',
-  },
-  {
-    id: 'rtx-extreme',
-    name: 'Moss Shader v1.0.1 (Extreme)',
-    tier: 'off',
-    preset: 'vanilla',
-    rtTier: 'extreme',
-    description: 'Moss Shader v1.0.1: Maximum 48-step ray march & 16-tap SSGI quality.',
+    description: 'Screen-Space RT (SSR + SSGI + 3D Voxel DDA + 2048px Shadows + SVGF + ACES).',
   },
 ]);
 
@@ -268,14 +193,9 @@ export function isModEnabled(mod, settings) {
 
 export function activeShaderPackId(settings) {
   const rt = (settings && settings.rtTier) || 'off';
-  if (rt !== 'off') {
-    const rtxPack = SHADER_PACKS.find((p) => p.rtTier === rt);
-    if (rtxPack) return rtxPack.id;
-  }
+  if (rt !== 'off') return 'moss-shader';
   const tier = (settings && settings.shaderTier) || 'off';
-  const preset = (settings && settings.shaderPreset) || 'vanilla';
-  const found = SHADER_PACKS.find((p) => !p.rtTier && p.tier === tier && p.preset === preset);
-  return found ? found.id : 'off-vanilla';
+  return tier !== 'off' ? 'high-vanilla' : 'off-vanilla';
 }
 
 export function applyShaderPack(settings, packId) {
@@ -283,6 +203,10 @@ export function applyShaderPack(settings, packId) {
   if (!pack || !settings) return false;
   settings.shaderTier = pack.tier;
   settings.shaderPreset = pack.preset;
-  settings.rtTier = pack.rtTier || 'off';
+  if (pack.rtTier) {
+    settings.rtTier = (settings.rtTier && settings.rtTier !== 'off') ? settings.rtTier : pack.rtTier;
+  } else {
+    settings.rtTier = 'off';
+  }
   return true;
 }

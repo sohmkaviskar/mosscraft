@@ -9,7 +9,9 @@ test('MODS, RESOURCE_PACKS, and SHADER_PACKS contain expected entries', () => {
   assert.ok(MODS.some((m) => m.id === 'better-3d-books'));
   assert.ok(RESOURCE_PACKS.some((p) => p.id === 'better-3d-books'));
   assert.ok(RESOURCE_PACKS.some((p) => p.id === 'moss-procedural'));
-  assert.ok(SHADER_PACKS.some((p) => p.id === 'high-cinematic'));
+  assert.ok(SHADER_PACKS.some((p) => p.id === 'moss-shader'));
+  assert.ok(SHADER_PACKS.some((p) => p.id === 'high-vanilla'));
+  assert.equal(SHADER_PACKS.filter((p) => p.rtTier).length, 1);
 });
 
 test('filterMods filters by query and category', () => {
@@ -31,12 +33,15 @@ test('isModEnabled respects required flags and toggleable setting keys', () => {
 });
 
 test('activeShaderPackId and applyShaderPack round-trip shader settings', () => {
-  const s = { shaderTier: 'off', shaderPreset: 'vanilla' };
+  const s = { shaderTier: 'off', shaderPreset: 'vanilla', rtTier: 'off' };
   assert.equal(activeShaderPackId(s), 'off-vanilla');
-  assert.equal(applyShaderPack(s, 'high-cinematic'), true);
+  assert.equal(applyShaderPack(s, 'moss-shader'), true);
+  assert.equal(s.rtTier, 'high');
+  assert.equal(activeShaderPackId(s), 'moss-shader');
+  assert.equal(applyShaderPack(s, 'high-vanilla'), true);
   assert.equal(s.shaderTier, 'high');
-  assert.equal(s.shaderPreset, 'cinematic');
-  assert.equal(activeShaderPackId(s), 'high-cinematic');
+  assert.equal(s.rtTier, 'off');
+  assert.equal(activeShaderPackId(s), 'high-vanilla');
   assert.equal(applyShaderPack(s, 'nonexistent'), false);
 });
 

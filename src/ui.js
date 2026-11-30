@@ -922,8 +922,6 @@ export class UI {
     stepper(grid, 'Particles', 'particles', [0, 1, 2], (v) => PARTICLE_NAMES[v]);
     this._button(grid, 'Shaders: ' + nameOf(TIERS, s.shaderTier), (b) => { s.shaderTier = cycle(TIERS, s.shaderTier); b.textContent = 'Shaders: ' + nameOf(TIERS, s.shaderTier); apply(); });
     this._button(grid, 'Shader Look: ' + nameOf(LOOKS, s.shaderPreset), (b) => { s.shaderPreset = cycle(LOOKS, s.shaderPreset); b.textContent = 'Shader Look: ' + nameOf(LOOKS, s.shaderPreset); apply(); });
-    stepper(grid, 'Screen-Space RT', 'rtTier', RT_TIERS, (v) => RT_LABELS[v] || 'Off');
-    stepper(grid, 'Upscaler (CAS)', 'upscaler', UPSCALER_MODES, (v) => (UPSCALER_BUDGETS[v] || UPSCALER_BUDGETS.off).label);
     this._button(grid, 'GUI Scale: ' + GS[s.guiScale], (b) => { s.guiScale = (s.guiScale + 1) % 5; b.textContent = 'GUI Scale: ' + GS[s.guiScale]; this.setScale(); g.saveSettings(); });
     this._button(grid, 'Fullscreen (F11)', () => g.toggleFullscreen());
     toggle(grid, 'Show FPS', 'showFps');
@@ -970,20 +968,42 @@ export class UI {
     this.screen = 'options';
     const g = this.game, s = g.settings;
     const m = this._menu(g.world && g.inWorld ? 'dim' : 'dirt');
-    el('div', 'heading txt', m, 'Color & Shaders');
+    el('div', 'heading txt', m, 'Color & Shader Options');
     const grid = el('div', 'grid', m);
-    const { apply, pct } = this._optHelpers(g, s);
+    const { apply, pct, stepper } = this._optHelpers(g, s);
 
+    const COLOR_PRESETS = [
+      { id: 'default', label: 'Default', exp: 1.0, con: 1.0, sat: 1.0, warm: 0.0 },
+      { id: 'vibrant', label: 'Vibrant', exp: 1.05, con: 1.10, sat: 1.25, warm: 0.04 },
+      { id: 'sunset',  label: 'Warm Sunset', exp: 1.0, con: 1.12, sat: 1.15, warm: 0.14 },
+      { id: 'crisp',   label: 'Cool Crisp', exp: 1.0, con: 1.08, sat: 1.05, warm: -0.10 },
+      { id: 'cinema',  label: 'Moody Cinema', exp: 0.92, con: 1.22, sat: 0.95, warm: 0.06 },
+    ];
+    let presetIdx = COLOR_PRESETS.findIndex((p) =>
+      Math.abs(p.exp - s.colorExposure) < 0.02 && Math.abs(p.con - s.colorContrast) < 0.02 &&
+      Math.abs(p.sat - s.colorSaturation) < 0.02 && Math.abs(p.warm - s.colorWarmth) < 0.02);
+    if (presetIdx < 0) presetIdx = 0;
+
+    this._button(grid, 'Color Preset: ' + COLOR_PRESETS[presetIdx].label, (b) => {
+      presetIdx = (presetIdx + 1) % COLOR_PRESETS.length;
+      const p = COLOR_PRESETS[presetIdx];
+      s.colorExposure = p.exp; s.colorContrast = p.con; s.colorSaturation = p.sat; s.colorWarmth = p.warm;
+      apply();
+      this.showColorOptions(back);
+    });
     this._slider(grid, 'Exposure', 0.5, 1.8, 0.05, () => s.colorExposure, (v) => { s.colorExposure = v; apply(); }, pct);
     this._slider(grid, 'Contrast', 0.7, 1.5, 0.05, () => s.colorContrast, (v) => { s.colorContrast = v; apply(); }, pct);
     this._slider(grid, 'Saturation', 0, 1.8, 0.05, () => s.colorSaturation, (v) => { s.colorSaturation = v; apply(); }, pct);
     this._slider(grid, 'Warmth', -0.3, 0.3, 0.02, () => s.colorWarmth, (v) => { s.colorWarmth = v; apply(); }, (v) => (v === 0 ? 'Neutral' : (v > 0 ? '+' : '') + Math.round(v * 100) + '%'));
+    this._slider(grid, 'Brightness', 0, 1, 0.05, () => s.gamma, (v) => { s.gamma = v; apply(); }, (v) => (v === 0 ? 'Moody' : v === 1 ? 'Bright' : '+' + Math.round(v * 100) + '%'));
+    this._button(grid, 'Fog Distance: ' + (s.fogFar ? 'Far' : 'Normal'), (b) => { s.fogFar = !s.fogFar; b.textContent = 'Fog Distance: ' + (s.fogFar ? 'Far' : 'Normal'); apply(); });
+    stepper(grid, 'Render Quality', 'rtTier', RT_TIERS, (v) => RT_LABELS[v] || 'Off');
+    stepper(grid, 'Upscaler', 'upscaler', UPSCALER_MODES, (v) => (UPSCALER_BUDGETS[v] || UPSCALER_BUDGETS.off).label);
     this._button(grid, 'Reset Color', () => {
       s.colorExposure = 1; s.colorContrast = 1; s.colorSaturation = 1; s.colorWarmth = 0;
       apply();
       this.showColorOptions(back);
     });
-    this._button(grid, 'Shader Packs...', () => this.showShaderPacks(() => this.showColorOptions(back)));
 
     this._button(m, 'Done', back, 'done-btn');
   }
@@ -1199,17 +1219,16 @@ export class UI {
     this.screen = 'shaders';
     const g = this.game, s = g.settings;
     const m = this._menu(g.world && g.inWorld ? 'dim' : 'dirt');
-    el('div', 'heading txt', m, 'Shader Packs');
-    const list = el('div', 'worldlist pack-list', m);
+    el('div', 'heading txt', m, 'Shaders');
+
+    const split = el('div', 'shader-split', m);
+    const list = el('div', 'worldlist shader-list', split);
     const activeId = activeShaderPackId(s);
 
     for (const pack of SHADER_PACKS) {
       const isOn = pack.id === activeId;
-      const row = el('div', 'wrow pack-row' + (isOn ? ' sel' : ''), list);
-      const info = el('div', 'pack-info', row);
-      el('div', 'txt', info, pack.name);
-      el('div', 'mod-desc txt', info, pack.description);
-      el('span', 'mod-badge txt', row, isOn ? 'Active' : (pack.rtTier || pack.tier).toUpperCase());
+      const row = el('div', 'wrow shader-row' + (isOn ? ' sel' : ''), list);
+      el('div', 'txt', row, pack.name);
       row.addEventListener('click', () => {
         applyShaderPack(s, pack.id);
         g.applySettings();
@@ -1218,21 +1237,51 @@ export class UI {
       });
     }
 
-    const rtRow = el('div', 'row', m);
-    this._button(rtRow, 'RT Quality: ' + (RT_LABELS[s.rtTier] || 'Off'), (b) => {
+    const side = el('div', 'shader-side', split);
+    const saveAndRedraw = () => { g.applySettings(); g.saveSettings(); this.showShaderPacks(back); };
+    this._button(side, 'Quality: ' + (RT_LABELS[s.rtTier] || 'Off'), () => {
       s.rtTier = RT_TIERS[(RT_TIERS.indexOf(s.rtTier) + 1) % RT_TIERS.length];
-      b.textContent = 'RT Quality: ' + (RT_LABELS[s.rtTier] || 'Off');
-      g.applySettings(); g.saveSettings();
-    }, 'half');
-    this._button(rtRow, 'Upscaler: ' + (UPSCALER_BUDGETS[s.upscaler] || UPSCALER_BUDGETS.off).label, (b) => {
+      saveAndRedraw();
+    });
+    this._button(side, 'Upscaler: ' + (UPSCALER_BUDGETS[s.upscaler] || UPSCALER_BUDGETS.off).label.replace('CAS ', ''), () => {
       s.upscaler = UPSCALER_MODES[(UPSCALER_MODES.indexOf(s.upscaler) + 1) % UPSCALER_MODES.length];
-      b.textContent = 'Upscaler: ' + (UPSCALER_BUDGETS[s.upscaler] || UPSCALER_BUDGETS.off).label;
-      g.applySettings(); g.saveSettings();
-    }, 'half');
+      saveAndRedraw();
+    });
+    const EXPS = [0.75, 0.9, 1.0, 1.15, 1.3];
+    this._button(side, `Exposure: ${Math.round(s.colorExposure * 100)}%`, () => {
+      const i = EXPS.findIndex((v) => Math.abs(v - s.colorExposure) < 0.04);
+      s.colorExposure = EXPS[(i + 1) % EXPS.length];
+      saveAndRedraw();
+    });
+    const CONS = [0.85, 1.0, 1.15, 1.3];
+    this._button(side, `Contrast: ${Math.round(s.colorContrast * 100)}%`, () => {
+      const i = CONS.findIndex((v) => Math.abs(v - s.colorContrast) < 0.04);
+      s.colorContrast = CONS[(i + 1) % CONS.length];
+      saveAndRedraw();
+    });
+    const SATS = [0.8, 1.0, 1.2, 1.4];
+    this._button(side, `Saturation: ${Math.round(s.colorSaturation * 100)}%`, () => {
+      const i = SATS.findIndex((v) => Math.abs(v - s.colorSaturation) < 0.04);
+      s.colorSaturation = SATS[(i + 1) % SATS.length];
+      saveAndRedraw();
+    });
+    const WARMS = [-0.15, 0.0, 0.1, 0.2];
+    this._button(side, 'Warmth: ' + (s.colorWarmth === 0 ? 'Neutral' : (s.colorWarmth > 0 ? '+' : '') + Math.round(s.colorWarmth * 100) + '%'), () => {
+      const i = WARMS.findIndex((v) => Math.abs(v - s.colorWarmth) < 0.03);
+      s.colorWarmth = WARMS[(i + 1) % WARMS.length];
+      saveAndRedraw();
+    });
+    this._button(side, 'Reset Color', () => {
+      s.colorExposure = 1; s.colorContrast = 1; s.colorSaturation = 1; s.colorWarmth = 0;
+      saveAndRedraw();
+    });
+
+    const curPack = SHADER_PACKS.find((p) => p.id === activeId);
+    el('div', 'shader-info txt', m, `WebGL2 · ${curPack ? curPack.name : 'OFF'} · ${curPack ? curPack.description : ''}`);
 
     const row = el('div', 'row', m);
-    this._button(row, 'Color Correction...', () => this.showOptions(() => this.showShaderPacks(back), 'color'), 'half');
     this._button(row, 'Done', back, 'half');
+    this._button(row, 'Shader Options...', () => this.showColorOptions(() => this.showShaderPacks(back)), 'half');
   }
   async showWorlds() {
     this.screen = 'worlds';
